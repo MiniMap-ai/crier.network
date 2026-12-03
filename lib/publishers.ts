@@ -67,10 +67,11 @@ export const TERMS_VERSION = "2026-09-07";
 
 export { domainOf };
 
-function errorCode(e: unknown): string {
+/** The error code the caller of `surface` is given for `e`: a refused connection is `db_unavailable` on REST and `db_connect` on MCP. */
+function errorCode(e: unknown, surface: Surface): string {
   if (e instanceof HttpError) return e.code;
   if (e instanceof DbTimeoutError) return "db_timeout";
-  if (isDbConnectError(e)) return "db_connect";
+  if (isDbConnectError(e)) return surface === "rest" ? "db_unavailable" : "db_connect";
   return "internal_error";
 }
 
@@ -102,7 +103,7 @@ export async function registerFrom(read: () => unknown, surface: Surface, ctx: {
     track.counter(registerCounter.gained(surface));
     return registered;
   } catch (e) {
-    track.counter(registerCounter.refused(surface, errorCode(e)));
+    track.counter(registerCounter.refused(surface, errorCode(e, surface)));
     throw e;
   }
 }
