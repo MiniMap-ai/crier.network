@@ -4,6 +4,8 @@
  *
  *   npm run migrate          apply now: local development, or by hand against production
  *   npm run migrate:deploy   the same run, but only when Vercel is building production
+ *   --if-preview             the same run against a Vercel preview's own Supabase branch, and only
+ *                            there (lib/preview-db.ts); npm run db:preview runs it during the build
  *
  * The second is what package.json's `build` runs before `next build`, and it is how production
  * migrations land now. Vercel promotes a deployment only once its build has succeeded, so a
@@ -21,9 +23,8 @@ import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 
 /**
- * Only a production deploy may migrate. Preview and development builds are built from this same
- * repository but have no database of their own to point at, so for them the run stops here — before
- * it has read a connection string, let alone opened a connection to the one database that exists.
+ * Only a production deploy may migrate production. Other builds stop here, before reading a
+ * connection string; a preview migrates its own branch database through --if-preview instead.
  */
 const deploy = process.argv.includes("--if-production");
 if (deploy && process.env.VERCEL_ENV !== "production") {
@@ -50,7 +51,28 @@ if (deploy && process.env.VERCEL_ENV !== "production") {
  * The fallback is for a developer whose local Postgres is one superuser URL that is honestly both.
  * A production deploy is held to the stricter rule immediately below.
  */
-const url = process.env.MIGRATION_DATABASE_URL || process.env.DATABASE_URL;
+const preview = process.argv.includes("--if-preview");
+const branch = preview ? await previewBranch() : null;
+const url = branch ? branch.migration : process.env.MIGRATION_DATABASE_URL || process.env.DATABASE_URL;
+
+/**
+ * The preview's branch database (lib/preview-db.ts), or exit: 0 when this is not a preview with a
+ * branch, 1 when the branch's connection strings name production. Loaded only here so the
+ * production path needs no TypeScript loader.
+ */
+async function previewBranch() {
+  const { createHash, createHmac } = await import("node:crypto");
+  const { PRODUCTION_REF_SHA256, carriesProductionRef } = await import("../lib/dev-snapshot.ts");
+  const { previewDatabase } = await import("../lib/preview-db.ts");
+  const sha256 = (s) => createHash("sha256").update(s).digest("hex");
+  const target = previewDatabase(process.env, {
+    carriesProductionRef: (text) => carriesProductionRef(text, PRODUCTION_REF_SHA256, sha256),
+    hmac: (key, message) => createHmac("sha256", key).update(message).digest("hex"),
+  });
+  if (target.kind === "skip") { console.log(`migrate: ${target.reason} — skipping`); process.exit(0); }
+  if (target.kind === "refuse") { console.error(`migrate: refusing to migrate this preview: ${target.reason}.`); process.exit(1); }
+  return target;
+}
 
 if (deploy && !process.env.MIGRATION_DATABASE_URL) {
   // Fail the build rather than skip the migration. Skipping is exactly what 2026-09-10 was — code
@@ -193,6 +215,13 @@ try {
     // changes nor a ledger row claiming it succeeded.
     await sql.begin(async (tx) => { await tx.unsafe(body); await tx`insert into schema_migrations (name) values (${f})`; });
     n++;
+  }
+  // Production's crier_app logs in with a password set outside the repo; a branch's gets one derived
+  // from the branch (lib/preview-db.ts) so the preview app connects as crier_app too.
+  // ALTER ROLE takes no bind parameter, so the password is written into the statement: hex only.
+  if (branch) {
+    if (!/^[0-9a-f]{64}$/.test(branch.appPassword)) throw new Error("the preview app password is not a hex digest");
+    await sql.unsafe(`alter role crier_app login password '${branch.appPassword}'`);
   }
   console.log(n === 0 ? `done — nothing to apply, all ${files.length} migrations already recorded` : `done — applied ${n} of ${files.length} migrations`);
 } catch (e) {

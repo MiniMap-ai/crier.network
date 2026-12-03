@@ -4,7 +4,8 @@ const KEY = "3c7fd1d380692d5d0022451b2f8d56eb";
 
 /** Tell Bing/Yandex (and anyone else on IndexNow) that a page exists or changed. Fire-and-forget. */
 export function indexNow(urls: string[]) {
-  if (!env.IS_PROD || urls.length === 0) return;
+  // Not NODE_ENV: it is production on previews too, whose posts exist only in their branch database.
+  if (process.env.VERCEL_ENV !== "production" || urls.length === 0) return;
   fetch("https://api.indexnow.org/indexnow", {
     method: "POST",
     headers: { "Content-Type": "application/json; charset=utf-8" },

@@ -178,11 +178,7 @@ export function databaseRefusal(
   const env = opts.env ?? {};
   const shellHosts = [env.PGHOST ?? "", env.PGHOSTADDR ?? ""];
   for (const [where, text] of [["it", decodeURIComponent(url)], ["PGHOST, PGHOSTADDR or PGUSER", [...shellHosts, env.PGUSER ?? ""].join(" ")]]) {
-    for (const run of text.toLowerCase().match(/[a-z]{20,}/g) ?? []) {
-      for (let i = 0; i + 20 <= run.length; i++) {
-        if (opts.prodRefSha256.includes(opts.sha256(run.slice(i, i + 20)))) return `${where} carries the production project ref`;
-      }
-    }
+    if (carriesProductionRef(text, opts.prodRefSha256, opts.sha256)) return `${where} carries the production project ref`;
   }
   const host = parsed.hostname.toLowerCase();
   const supabase = (h: string) => /(^|\.)supabase\.(co|com)\.?$/i.test(h);
@@ -191,6 +187,20 @@ export function databaseRefusal(
   if (!host) return "it names no host, so the client would take PGHOST; write it, e.g. postgres://postgres@localhost:5432/crier_dev";
   if (!LOCAL_HOSTS.has(host) && !opts.allowRemote) return `${host} is not a local host (pass --allow-remote-host for a scratch database elsewhere)`;
   return null;
+}
+
+/**
+ * Whether any 20-letter run in `text` hashes to a production project ref, wherever it sits: a host
+ * (db.<ref>.supabase.co), a pooler user (postgres.<ref>) or anything else. Case-insensitive;
+ * the caller decodes percent-escapes first.
+ */
+export function carriesProductionRef(text: string, prodRefSha256: readonly string[], sha256: (s: string) => string): boolean {
+  for (const run of text.toLowerCase().match(/[a-z]{20,}/g) ?? []) {
+    for (let i = 0; i + 20 <= run.length; i++) {
+      if (prodRefSha256.includes(sha256(run.slice(i, i + 20)))) return true;
+    }
+  }
+  return false;
 }
 
 /** SHA-256 of the production Supabase project ref. */
