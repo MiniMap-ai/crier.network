@@ -1,14 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createHash, createHmac } from "node:crypto";
+import { createHmac } from "node:crypto";
 import { carriesProductionRef } from "../lib/dev-snapshot.ts";
 import { previewDatabase, productionRefusal } from "../lib/preview-db.ts";
 
-const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
-// Stands in for the production ref, which the repository carries only as a hash.
+// Stands in for the production ref. The scan is under test, not the hash, so the hash here is the
+// text itself.
+const sameText = (s: string) => s;
 const PROD = "abcdefghijklmnopqrst";
 const BRANCH = "zyxwvutsrqponmlkjihg";
-const isProd = (text: string) => carriesProductionRef(text, [sha256(PROD)], sha256);
+const isProd = (text: string) => carriesProductionRef(text, [PROD], sameText);
 const hmac = (key: string, message: string) => createHmac("sha256", key).update(message).digest("hex");
 const tools = { carriesProductionRef: isProd, hmac };
 

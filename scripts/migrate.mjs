@@ -218,7 +218,11 @@ try {
   }
   // Production's crier_app logs in with a password set outside the repo; a branch's gets one derived
   // from the branch (lib/preview-db.ts) so the preview app connects as crier_app too.
-  if (branch) await sql.unsafe(`alter role crier_app login password '${branch.appPassword.replace(/'/g, "''")}'`);
+  // ALTER ROLE takes no bind parameter, so the password is written into the statement: hex only.
+  if (branch) {
+    if (!/^[0-9a-f]{64}$/.test(branch.appPassword)) throw new Error("the preview app password is not a hex digest");
+    await sql.unsafe(`alter role crier_app login password '${branch.appPassword}'`);
+  }
   console.log(n === 0 ? `done — nothing to apply, all ${files.length} migrations already recorded` : `done — applied ${n} of ${files.length} migrations`);
 } catch (e) {
   // A build that cannot reach the database has to say which database and why, because the person
