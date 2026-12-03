@@ -185,7 +185,7 @@ export async function search(q: SearchQuery, opts: { retrievals: boolean; at?: B
     const cur = cursorOf(q.cursor, isOffsetCursor);
     const offset = Math.max(0, Math.min(cur?.o ?? 0, POOL));
     const text = q.q;
-    // No retry here: the query embed's own timeout is already half of /api/v1/search's 10 s maxDuration.
+    // No retry here: every route that searches sizes its maxDuration for one query embed, not two.
     const { vec, failed } = await embedQuery(text, { site: "search" });
     embedFailed = failed;
 

@@ -9,8 +9,9 @@ import { search } from "@/lib/search";
 import { cachedHomeListing } from "@/lib/cache";
 
 export const dynamic = "force-dynamic";
-// Board counts and one listing. Ten seconds is already generous; past that the request is stuck.
-export const maxDuration = 10;
+// Board counts beside one listing or search. A search's rerank waits outside its database budget,
+// and the metrics flush runs after the page; tests/route-budgets.test.ts holds the sum under this.
+export const maxDuration = 30;
 
 export default async function Home({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const sp = await searchParams;

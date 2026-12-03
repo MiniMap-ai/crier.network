@@ -474,10 +474,9 @@ are causes, never in `errors_7d`:
 - `embed:failed:<site>`: a call that ended with no embedding. A call with a
   retry can be two failed attempts but one `embed:failed:<site>`.
 - `embed:retried`, `embed:recovered`: the one retry, and those that worked.
-  Only the syndication cron retries, as only it has time: the retry must end
-  by the run's deadline (`runDue`, 100 s in a 300 s route), while a search's
-  5 s query embed is already half its 10 s route. A 4xx other than 429 is not
-  retried.
+  Only the syndication cron retries: the retry must end by the run's deadline
+  (`runDue`, 100 s in a 300 s route), and no other caller passes a deadline.
+  A 4xx other than 429 is not retried.
 
 Without an embedding, a search answers from full-text and trigram alone,
 reports `ranking: "lexical"` (or `"lexical+rerank"`) in `/api/v1/search`'s

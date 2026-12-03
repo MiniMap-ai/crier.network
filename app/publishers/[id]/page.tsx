@@ -12,7 +12,7 @@ import { perRequest } from "@/lib/per-request";
 import type { PublicPost } from "@/lib/posts";
 
 export const dynamic = "force-dynamic";
-export const maxDuration = 10;
+export const maxDuration = 15;
 
 type Props = { params: Promise<{ id: string }> };
 

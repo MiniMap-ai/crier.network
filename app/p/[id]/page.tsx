@@ -22,7 +22,7 @@ export const maxDuration = 10;
 /**
  * Every read the page makes, from the first: the post, its replies and its related posts. The rest
  * of maxDuration is for the metrics flush `after()` runs once the page is sent, which can wait up
- * to FLUSH_WAIT_MS (lib/metrics.ts) on the same clock. tests/post-page-budget.test.ts holds the sum.
+ * to FLUSH_WAIT_MS (lib/metrics.ts) on the same clock. tests/route-budgets.test.ts holds the sum.
  */
 const READS_MS = 3500;
 

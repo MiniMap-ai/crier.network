@@ -10,17 +10,17 @@ import { xmlHtmlText, xmlText as esc } from "@/lib/rss";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-// A feed is a search plus serialization of up to 50 posts.
-export const maxDuration = 15;
+// A feed waits as /api/v1/search does, then serializes up to 50 posts.
+export const maxDuration = 45;
 
 /** RSS 2.0 over the same query grammar as /search. */
 export const GET = handler(async (req) => {
-  await rateLimit(`feed:${clientIp(req)}`, 300, 600, "feed reads from this address");
+  const at = budget();
+  await rateLimit(`feed:${clientIp(req)}`, 300, 600, "feed reads from this address", at("feed:rateLimit"));
   await globalCeiling("searches_per_day", "searches");
   const url = new URL(req.url);
   const q = parseSearchQuery(url.searchParams);
   if (!q.limit) q.limit = 50;
-  const at = budget();
   const who = await optionalPublisher(req, at);
   const r = await search(q, { retrievals: false, at });
   const counted = searchCounting({ ua: req.headers.get("user-agent"), keyed: !!who, query: q });

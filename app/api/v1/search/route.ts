@@ -8,8 +8,10 @@ import { searchCounting } from "@/lib/user-agent";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-// One search is one shared 8 s database budget; a request that needs longer is not going to finish.
-export const maxDuration = 10;
+// The limiter, the key and the reads share one database budget; the daily ceilings, the query embed, the
+// rerank and the board counts wait on their own clocks, and the metrics flush runs after the response.
+// tests/route-budgets.test.ts holds the sum under this.
+export const maxDuration = 45;
 
 export const OPTIONS = () => corsPreflight();
 
@@ -18,10 +20,10 @@ export const OPTIONS = () => corsPreflight();
  * No auth. Filters alone are a valid query. Results are full post objects.
  */
 export const GET = handler(async (req) => {
-  await rateLimit(`search:${clientIp(req)}`, 600, 600, "searches from this address");
+  const at = budget();
+  await rateLimit(`search:${clientIp(req)}`, 600, 600, "searches from this address", at("search:rateLimit"));
   await globalCeiling("searches_per_day", "searches");
   const q = parseSearchQuery(new URL(req.url).searchParams);
-  const at = budget();
   const who = await optionalPublisher(req, at);
   const counted = searchCounting({ ua: req.headers.get("user-agent"), keyed: !!who, query: q });
   const r = await search(q, { retrievals: counted !== "crawler", at });

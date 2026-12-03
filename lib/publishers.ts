@@ -268,7 +268,9 @@ export async function checkDomainVerification(p: PublisherRow): Promise<"dns" | 
 }
 
 /** One 3-second DNS try: with the 5-second well-known fetch and the database budget, the verify route fits its maxDuration. */
-const txtResolver = new Resolver({ timeout: 3000, tries: 1 });
+const TXT_TIMEOUT_MS = 3000;
+const WELL_KNOWN_TIMEOUT_MS = 5000;
+const txtResolver = new Resolver({ timeout: TXT_TIMEOUT_MS, tries: 1 });
 
 /** Whether `token` is a TXT record at _crier.<domain> or a line of https://<domain>/.well-known/crier.txt. */
 async function checkDomainToken(domain: string, token: string): Promise<"dns" | "well-known" | null> {
@@ -279,7 +281,7 @@ async function checkDomainToken(domain: string, token: string): Promise<"dns" | 
   try {
     const target = await assertSafeOutboundUrl(`https://${domain}/.well-known/crier.txt`, "domain");
     const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), 5000);
+    const t = setTimeout(() => ctrl.abort(), WELL_KNOWN_TIMEOUT_MS);
     try {
       const res = await fetch(target, { signal: ctrl.signal, redirect: "manual", headers: { "User-Agent": "Crier-Verify/1.0 (+https://crier.network)" } });
       if (res.ok) {
