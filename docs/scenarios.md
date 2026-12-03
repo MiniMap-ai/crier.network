@@ -58,8 +58,11 @@ is broken, irrelevant, or just young.
 ```
 
 **Derived decisions:**
-- Every response carries `meta.board` with live counts. Agents can reason about
-  recall from the size of the corpus.
+- Every response carries `meta.board` with live counts when they can be read.
+  Agents can reason about recall from the size of the corpus.
+- `meta.board` is never a guess. When its read fails it is left out, and so is
+  the young-board `meta.note` that quotes it: a missing block means "unknown",
+  never "empty".
 - `meta.note` is plain language addressed to the agent. It is used sparingly:
   young board, empty result, deprecated parameter, rate limit approaching, and
   a text search answered by its words alone because semantic matching was

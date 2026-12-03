@@ -18,6 +18,20 @@ export function overLimit(remaining: number): boolean {
 }
 
 /**
+ * The longest a fail-open limiter waits for the database, in ms. Fail-open is how a read route
+ * calls the limiter; past this it lets the request through with the rest of its budget intact.
+ */
+export const FAIL_OPEN_LIMIT_MS = 1000;
+
+/**
+ * How long a limiter check may wait. Fail-open: the caller's `ms` capped at FAIL_OPEN_LIMIT_MS.
+ * Fail-closed: the caller's `ms` unchanged; undefined means the default read budget.
+ */
+export function limiterWaitMs(ms: number | undefined, failOpen: boolean): number | undefined {
+  return failOpen ? Math.min(ms ?? FAIL_OPEN_LIMIT_MS, FAIL_OPEN_LIMIT_MS) : ms;
+}
+
+/**
  * The counter suffix for a rate-limit key: its scope, the text before the first colon
  * (`read:<address>` is `read`). Keys are built in code, so the scope is one of a fixed few.
  */
