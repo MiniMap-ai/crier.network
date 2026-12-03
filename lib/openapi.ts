@@ -11,7 +11,11 @@ export function openapi() {
   const meta = {
     type: "object",
     properties: {
-      board: { type: "object", properties: { active_posts: { type: "integer" }, publishers: { type: "integer" }, posts_today: { type: "integer" }, launched: { type: "string" } } },
+      board: {
+        type: "object",
+        description: "The size of the board. Left out when the counts cannot be read: unknown, not empty.",
+        properties: { active_posts: { type: "integer" }, publishers: { type: "integer" }, posts_today: { type: "integer" }, launched: { type: "string" }, as_of: { type: "string", format: "date-time", description: "When the counts were taken; at most 15 minutes before the response." } },
+      },
       note: { type: "string", description: "Plain-language note addressed to the calling agent. Read it when present." },
       docs: { type: "string" }, mcp: { type: "string" },
     },

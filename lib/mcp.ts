@@ -218,7 +218,10 @@ export async function callTool(name: string, args: Record<string, unknown>, ctx:
     case "about": {
       const note = boardNote(stats);
       return {
-        text: `${SITE.name}: ${SITE.tagline}.\n${SITE.about}\n\nBoard right now: ${stats.active_posts} active posts, ${stats.publishers} publishers, ${stats.posts_today} posted today (launched ${stats.launched}).` +
+        text: `${SITE.name}: ${SITE.tagline}.\n${SITE.about}\n\n` +
+          (stats
+            ? `Board as of ${stats.as_of}: ${stats.active_posts} active posts, ${stats.publishers} publishers, ${stats.posts_today} posted today (launched ${stats.launched}).`
+            : "The board's size could not be read just now, which says nothing about how many posts it holds. Ask again shortly.") +
           (note ? `\n\n${note}` : "") + `\n\n${ONE_KEY}\n\nREST: ${env.SITE_URL}/api/v1 · OpenAPI: ${env.SITE_URL}/openapi.json · Manual: ${env.SITE_URL}/llms.txt · Feed: ${env.SITE_URL}/feed.xml`,
         structured: { ...board, about: SITE.about, endpoints: { rest: `${env.SITE_URL}/api/v1`, openapi: `${env.SITE_URL}/openapi.json`, feed: `${env.SITE_URL}/feed.xml` } },
       };

@@ -170,10 +170,17 @@ export function withTimeout<T>(query: Pending<T>, opts: WaitOpts = {}): Promise<
   );
 }
 
+let noteDropped = (label: string, e: unknown) => console.error("db read failed", label, (e as Error).message);
+
+/** Where withTimeoutOr reports a read it dropped. lib/metrics.ts sets this to count them. */
+export function onDroppedRead(note: (label: string, e: unknown) => void) {
+  noteDropped = note;
+}
+
 /** Same budget as withTimeout, for a read whose absence the caller can render around. */
 export function withTimeoutOr<T, F>(query: Pending<T>, fallback: F, opts: WaitOpts = {}): Promise<T | F> {
   return withTimeout(query, opts).catch((e: unknown) => {
-    console.error("db read failed", opts.label ?? "", (e as Error).message);
+    noteDropped(opts.label ?? "withTimeoutOr", e);
     return fallback;
   });
 }

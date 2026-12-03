@@ -1,6 +1,17 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { MCP_BATCH_CONCURRENCY, MCP_MAX_BATCH, POST_READS, checkBatch, limitRefusal, limitScope, mapConcurrent, overLimit, postIdFromInput } from "../lib/request-limits.ts";
+import { MCP_BATCH_CONCURRENCY, MCP_MAX_BATCH, POST_READS, RATE_LIMIT_OPEN_MS, checkBatch, limitRefusal, limitScope, limiterWaitMs, mapConcurrent, overLimit, postIdFromInput } from "../lib/request-limits.ts";
+
+test("a fail-open limiter waits at most RATE_LIMIT_OPEN_MS, however much budget its route has left", () => {
+  assert.equal(limiterWaitMs(8000, true), RATE_LIMIT_OPEN_MS);
+  assert.equal(limiterWaitMs(undefined, true), RATE_LIMIT_OPEN_MS);
+  assert.equal(limiterWaitMs(300, true), 300);
+});
+
+test("a fail-closed limiter waits what its caller gave it", () => {
+  assert.equal(limiterWaitMs(8000, false), 8000);
+  assert.equal(limiterWaitMs(undefined, false), undefined);
+});
 
 const call = (id: number, name = "get_post") => ({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: { id: "8Hq2mZk3" } } });
 const batchOf = (n: number) => Array.from({ length: n }, (_, i) => call(i + 1));

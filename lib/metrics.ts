@@ -11,6 +11,8 @@ import { describeBatch, isEmptyBatch, orderBatch, saveErrorCounters, writeBatch 
 import type { ActorCount } from "./flush-batch";
 import { SIDE_WRITE_TIMEOUT_KEY, applyCounts, drainCounts, drainSideWritesLost, hasPendingCounts, noteRetrievals, noteSideWriteLost, noteView } from "./side-writes";
 import { classifyUserAgent } from "./user-agent";
+import { onDroppedRead } from "./db-timeout";
+import { degradedCause, degradedReadKeys } from "./degraded-read";
 import type { SearchCounting } from "./user-agent";
 
 export { classifyUserAgent };
@@ -218,19 +220,20 @@ export const track = {
 export const SERVED_ERROR_KEYS = ["error:5xx", "error:503"];
 
 /**
- * A read the caller could do without — related posts, a listing — timed out or lost its connection,
- * and the page, API response or tool result went out without that section. Not an error the caller
- * saw, so only the cause is counted.
+ * A read the caller could do without failed, and the page, API response or tool result went out
+ * without it or with an older copy: related posts, a listing, the board counts, the rate limiter.
+ * Not an error the caller saw, so never `error:5xx`. Counted as `degraded:<where>` whatever the
+ * cause, and beside it the cause when it is one we name: `error:db_timeout`, `error:db_connect` or
+ * `error:deadline`. `where` must be a fixed string: it is a counter key. docs/metrics.md, "Degraded reads".
  */
 export function noteDbTimeout(where: string, e: unknown): void {
-  if (e instanceof DbTimeoutError) {
-    console.error("dropped read db timeout", where, e.label ?? "", e.message);
-    track.counter("error:db_timeout");
-  } else if (isDbConnectError(e)) {
-    console.error("dropped read db connect", where, (e as { code?: string }).code ?? "", (e as Error).message);
-    track.counter("error:db_connect");
-  }
+  const cause = degradedCause(e, isDbConnectError);
+  for (const key of degradedReadKeys(where, cause)) track.counter(key);
+  const detail = cause === "db_connect" ? (e as { code?: string }).code ?? "" : e instanceof DbTimeoutError ? e.label ?? "" : "";
+  console.error(`dropped read ${cause?.replace("_", " ") ?? "failed"}`, where, detail, e instanceof Error ? e.message : String(e));
 }
+
+onDroppedRead(noteDbTimeout);
 
 /**
  * The one read a page cannot render without failed. The App Router gives a page no way to set a
@@ -326,7 +329,13 @@ export async function metricsSnapshot() {
       (select coalesce(sum(n), 0)::int from daily_counters where key = 'error:embed_error' and day >= current_date - 6) as embed_errors_7d,
       (select coalesce(sum(n), 0)::int from daily_counters where key = 'search:embed_failed' and day >= current_date - 6) as searches_embed_failed_7d,
       (select coalesce(sum(n), 0)::int from daily_counters where key = 'inbox:reach_failed' and day >= current_date - 6) as inbox_reach_failures_7d,
-      (select coalesce(sum(n), 0)::int from daily_counters where key = 'inbox:reach_skipped' and day >= current_date - 6) as inbox_reach_skips_7d`, at("metrics:core"));
+      (select coalesce(sum(n), 0)::int from daily_counters where key = 'inbox:reach_skipped' and day >= current_date - 6) as inbox_reach_skips_7d,
+      (select coalesce(sum(n), 0)::int from daily_counters where key like 'degraded:%' and day >= current_date - 6) as degraded_reads_7d,
+      (select coalesce(jsonb_object_agg(site, n), '{}') from (select substr(key, 10) as site, sum(n)::int as n from daily_counters
+         where key like 'degraded:%' and day >= current_date - 6 group by key) d) as degraded_reads_by_site_7d,
+      (select coalesce(sum(n), 0)::int from daily_counters where key = 'error:deadline' and day >= current_date - 6) as deadlines_7d,
+      (select coalesce(sum(n), 0)::int from daily_counters where key = 'error:metrics_flush_failed' and day >= current_date - 6) as metrics_flush_failures_7d,
+      (select coalesce(sum(n), 0)::int from daily_counters where key = 'error:unhandled_rejection' and day >= current_date - 6) as unhandled_rejections_7d`, at("metrics:core"));
 
   const series = await withTimeout(s<{ day: string; searches: number; zero: number; posts: number; registrations: number; deliveries: number; mcp_init: number; mcp_calls: number; page_human: number; page_crawler: number; page_agent: number; publishers: number; seekers: number; readers: number }[]>`
     with days as (select generate_series(current_date - 29, current_date, '1 day')::date as day)
@@ -434,6 +443,10 @@ export async function metricsSnapshot() {
       searches_embed_failed_7d: core.searches_embed_failed_7d,
       // Inbox calls answered without `reach`: a failure is a bug, a skip an items read that left no time.
       inbox_reach_failures_7d: core.inbox_reach_failures_7d, inbox_reach_skips_7d: core.inbox_reach_skips_7d,
+      // Causes, not served errors; docs/metrics.md, "Degraded reads" and "When a counter is real".
+      degraded_reads_7d: core.degraded_reads_7d, degraded_reads_by_site_7d: core.degraded_reads_by_site_7d as unknown as Record<string, number>,
+      deadlines_7d: core.deadlines_7d,
+      metrics_flush_failures_7d: core.metrics_flush_failures_7d, unhandled_rejections_7d: core.unhandled_rejections_7d,
     },
     north_stars: {
       weekly_active_publishers: metrics.weekly_active_publishers,

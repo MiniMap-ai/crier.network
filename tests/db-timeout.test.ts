@@ -9,7 +9,7 @@ process.env.CRIER_DB_RESET_AFTER_TIMEOUTS = "3";
 // between, so the two shapes the guard has to tell apart are both reachable here.
 process.env.CRIER_DB_RESET_AFTER_MS = "100";
 
-const { DB_SIDE_TIMEOUT_MS, DB_TIMEOUT_MS, DbTimeoutError, __resetDbHealth, budget, isDbFailure, onOwnClient, retryIfConnectionLost, withTimeout, withTimeoutOr } = await import("../lib/db-timeout.ts");
+const { DB_SIDE_TIMEOUT_MS, DB_TIMEOUT_MS, DbTimeoutError, __resetDbHealth, budget, isDbFailure, onDroppedRead, onOwnClient, retryIfConnectionLost, withTimeout, withTimeoutOr } = await import("../lib/db-timeout.ts");
 
 type FakeQuery<T> = PromiseLike<T> & {
   execute: () => void;
@@ -119,6 +119,20 @@ test("withTimeoutOr falls back instead of throwing", async () => {
   __resetDbHealth();
   assert.deepEqual(await withTimeoutOr(fakeQuery<string[]>(), [], { label: "side" }), []);
   assert.deepEqual(await withTimeoutOr(fakeQuery<string[]>({ value: ["a"], delayMs: 1 }), [], { label: "side" }), ["a"]);
+});
+
+test("withTimeoutOr reports every read it drops, by label, and none it answers", async () => {
+  __resetDbHealth();
+  const dropped: [string, unknown][] = [];
+  onDroppedRead((label, e) => dropped.push([label, e]));
+  try {
+    await withTimeoutOr(fakeQuery<string[]>(), [], { label: "createPost:duplicate" });
+    await withTimeoutOr(fakeQuery<string[]>({ value: ["a"], delayMs: 1 }), [], { label: "answered" });
+  } finally {
+    onDroppedRead(() => {});
+  }
+  assert.deepEqual(dropped.map(([label]) => label), ["createPost:duplicate"]);
+  assert.ok(dropped[0][1] instanceof DbTimeoutError);
 });
 
 // ---------- the pool guard ----------

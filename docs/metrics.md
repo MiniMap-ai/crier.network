@@ -158,6 +158,10 @@ shipped, 2026-11-19:
 | `demand.*.other` | `shapes`, `n`, `zero` for everything below the naming threshold | Keeps the totals complete while the text stays withheld |
 | `demand.*.kinds[]`, `.places[]`, `.tags[]` | `key`, `n`, `zero`, `zero_share` | Where demand is, in the vocabulary the board already has |
 | `db_timeouts_7d` | `error:db_timeout`: database waits that ran out of budget, 7 days | Whether the pool is healthy; the leading indicator for a wedge |
+| `degraded_reads_7d`, `degraded_reads_by_site_7d` | `degraded:<where>`: responses that went out without a section they could do without, 7 days, in all and by read ("Degraded reads") | A failure the caller was spared is still a failure; this is where it shows |
+| `deadlines_7d` | `error:deadline`: page sections cut off at the page's deadline while waiting on something other than the database, 7 days ("Degraded reads") | Cohere or the data cache, not the pool, holding a page up |
+| `metrics_flush_failures_7d` | `error:metrics_flush_failed`, 7 days ("When a counter is real") | Above zero, the other counters for those days undercount |
+| `unhandled_rejections_7d` | `error:unhandled_rejection`, 7 days | A rejection nothing handled; see "What these counters cannot see" |
 | `errors_503_7d` | `error:503`: 503s served for a database that timed out or refused the connection | What callers actually saw when it was not |
 | `db_connects_7d` | `error:db_connect`: connections the pooler refused or dropped before any query ran, 7 days | A refused connection is a different failure from a slow one, and was invisible until 2026-11-02 |
 | `mcp.outcomes_7d` | `mcp:outcome:<tool>:<ok or error code>`: how each MCP tool call ended, 7 days | `mcp:tool:<name>` counts the attempt before the key is checked, so 250 keyless probes read as a busy day; this says what they got |
@@ -279,7 +283,8 @@ writes:
   `pageview:<home|post|publisher|stats>`, `register:client:<name>`,
   `publisher:domain_taken:<register|move>`, `publisher:recovered`,
   `mcp:outcome:<tool>:<ok or error code>`, `mcp:batch_rejected`,
-  `rate_limited:<scope>`, `rate_limiter:unavailable`,
+  `rate_limited:<scope>`, `rate_limiter:unavailable`, `degraded:<where>` and
+  `error:deadline` (see "Degraded reads" below),
   `error:metrics_flush_failed` (a metrics flush whose daily-table write failed;
   see "When a counter is real"),
   `metrics:snapshot_failed`, `metrics:stale_served` (see "How fresh the numbers
@@ -305,9 +310,14 @@ writes:
   refused whole for carrying more than 5 messages (scenario 14); no real client
   sends one. `rate_limiter:unavailable` is a post read (REST or MCP) let
   through unchecked because the limiter's own database call timed out or could
-  not connect; the post read itself is not counted here, and if it fails too it
+  not connect. That call waits at most 1 s (`RATE_LIMIT_OPEN_MS` in
+  `lib/request-limits.ts`), whatever is left of the route's budget; a limiter
+  that does not fail open waits what its route gives it and a failure is the
+  route's 503. The post read itself is not counted here, and if it fails too it
   is counted as usual. A nonzero count means the `read` limit was not enforced
-  for those reads. None of the three is in `/api/v1/metrics` yet; read them from
+  for those reads. Each one is also a degraded read, `degraded:rateLimit:read`
+  with its cause, and reaches `/api/v1/metrics` that way. `rate_limited:<scope>`
+  and `mcp:batch_rejected` are not in `/api/v1/metrics`; read them from
   `daily_counters`.
   `publisher:domain_taken:register` is a registration (REST or MCP) refused 409
   `publisher_exists` because the url has no path and an active publisher
@@ -474,8 +484,8 @@ So, for reading the error counters as a clean-day gate (CRI-57): on a day with
 unless a process died with them, which only the runtime log shows. They can
 count one error twice: a statement whose answer was lost (a timeout, a dropped
 connection) may still have committed, and its error counters are saved anyway.
-Every other counter undercounts and never overcounts. `/api/v1/metrics` does not
-report `error:metrics_flush_failed` yet; read it from `daily_counters`.
+Every other counter undercounts and never overcounts. `/api/v1/metrics` reports
+`error:metrics_flush_failed` as a 7-day sum, `health.metrics_flush_failures_7d`.
 
 **Why the flush opens no transaction and binds no arrays.** postgres.js 3.4.9
 can lose `sql.begin`'s hold on its connection. When a read times out while it
@@ -581,14 +591,9 @@ is a database wait that hit its budget (`lib/db-timeout.ts`), and
 `error:db_connect` is a connection the pooler refused or dropped before any
 query ran (SQLSTATE class 08). A timeout or a refused connection is a 503 from
 an API handler and a 500 from a page, and is counted under both its cause and
-what was served. The exception is a read the caller can do without: the related
-posts beside a post on `/p/[id]`, `GET /api/v1/posts/:id` and MCP `get_post`,
-the listing on `/publishers/[id]`, and `reach` in the inbox (REST and MCP).
-There the answer goes out without that section, nothing is served as an error,
-and only the cause is counted. The inbox reads `reach` only after its items, so
-a call that ends in a 503 never also drops `reach`. The runtime log line is
-`dropped read db timeout` or `dropped read db connect`, followed by the caller
-(`noteDbTimeout` in `lib/metrics.ts`).
+what was served. The exception is a read the caller can do without, which is
+a degraded read (below): nothing is served as an error, and the cause is
+counted beside `degraded:<where>`.
 
 A page's primary read (the post on `/p/[id]`, the publisher on
 `/publishers/[id]`) is made a second time, on a one-connection client of its
@@ -613,14 +618,63 @@ postgres.js, and the process exited with it (CRI-98). The count is only
 written by the next flush, so it lands only if the process lives long enough
 for one. When the platform ends the process on the rejection, the count is
 lost with it, and the log line `unhandled rejection`, with the stack, is the
-only record. The key is not in `/api/v1/metrics`; read it from
-`daily_counters`. Whether a day with one counts as clean is CRI-57's to say.
+only record. `/api/v1/metrics` reports it as a 7-day sum,
+`health.unhandled_rejections_7d`. Whether a day with one counts as clean is
+CRI-57's to say.
 
 Until 2026-11-02 `errors_7d` read `error:5xx` alone, which handlers write only
 for a 500, so from the day timeouts started being answered 503 the headline
 error numbers read zero through 36 days of served 503s (CRI-59); and a refused
 connection on `/p/[id]` was an unhandled render that no counter saw at all
 (CRI-58). Both now count.
+
+### Degraded reads
+
+A *degraded read* is a read the caller could do without that failed, so the
+page, API response or tool result went out without that section, or with an
+older copy of it. The caller was answered, so it is never `error:5xx` and never
+in `SERVED_ERROR_KEYS`: `errors_7d` and `error_rate_7d` do not see it. Each one
+is counted twice, in one place (`noteDbTimeout` in `lib/metrics.ts`, with the
+keys chosen in `lib/degraded-read.ts`):
+
+- `degraded:<where>`, whatever the cause. `<where>` is a fixed name from the
+  code, so this says which read degraded and how often.
+- Its cause beside it, when the cause has a name: `error:db_timeout` (a
+  database wait ran out of budget), `error:db_connect` (the pooler refused or
+  dropped the connection) or `error:deadline` (a page section that also waits
+  on something other than the database, such as Cohere, was not ready by the
+  page's deadline; `lib/degraded-read.ts`). Any other error is a bug, counted
+  under `degraded:<where>` alone, with the log line `dropped read failed`.
+
+Both keys were chosen together: the cause keeps `db_timeouts_7d` the sum of
+every database wait that ran out, served or not, and `degraded:<where>` names
+the read, which no cause key can. Before this, five reads swallowed their own
+failure and counted nothing, `boardStats` among them: eight `boardStats`
+timeouts in Vercel's logs over the seven days to 2026-11-28 left no row in
+`daily_counters` (CRI-112).
+
+The degraded reads, by `<where>`:
+
+| `<where>` | What goes out without it |
+| -- | -- |
+| `boardStats` | `meta.board` on every REST response and MCP tool result, and the counts on `/`. The last counts are served with their `as_of`, up to 15 minutes old; with none that young the block is left out (scenario 2). A failed background refresh of the shared copy counts too. |
+| `home:listing` | The listing on `/`. |
+| `publishers/[id]:posts` | The listing on `/publishers/[id]`. |
+| `p/[id]:related`, `api/v1/posts/[id]:related`, `mcp:get_post:related` | Related posts beside a post. |
+| `rateLimit:read` | The `read` limit on a post read: the read is let through unchecked (`rate_limiter:unavailable` above). |
+| `createPost:duplicate` | The near-duplicate note on a new post. |
+| `metrics-snapshot` | A fresh `/api/v1/metrics` snapshot: the stale one is served (`metrics:stale_served`, below). |
+| the inbox's `reach` | `reach` in the inbox (REST and MCP). Its items are read first, so a call that ends in a 503 never also drops `reach`. |
+
+The runtime log line is `dropped read db timeout`, `dropped read db connect`,
+`dropped read deadline` or `dropped read failed`, followed by `<where>`.
+
+`/api/v1/metrics` reports them under `health`, as 7-day sums like the other
+causes: `degraded_reads_7d` (every `degraded:` key), `degraded_reads_by_site_7d`
+(`{ "<where>": n }`), and `deadlines_7d`.
+
+Whether a day with a degraded read counts as clean is CRI-57's to say; these
+counters only make it countable.
 
 ### Embedding failures
 
