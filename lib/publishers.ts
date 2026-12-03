@@ -1,14 +1,16 @@
 import { z } from "zod";
 import { Resolver } from "node:dns/promises";
-import { DB_SIDE_TIMEOUT_MS, budget, sql, withTimeout } from "./db";
+import { DB_SIDE_TIMEOUT_MS, DbTimeoutError, budget, isDbConnectError, sql, withTimeout } from "./db";
 import type { Budget } from "./db";
 import type { TransactionSql } from "postgres";
 import { env } from "./env";
-import { HttpError, bearer } from "./http";
+import { HttpError, bearer, rateLimit } from "./http";
 import { newApiKey, newPublisherId, newSecret, newVerifyToken, sha256 } from "./ids";
 import { assertSafeOutboundUrl } from "./safety";
 import { track } from "./metrics";
-import { CEILINGS, assertUnderCeiling } from "./limits";
+import { CEILINGS, assertUnderCeiling, assertWritable } from "./limits";
+import { checkRegistration, missingKeyRegisterHint, registerCall, registerCounter, registerRefusal } from "./register-input";
+import type { RegisterInput, Surface } from "./register-input";
 import { checkRecoverySecret, claimDomain, claimedDomain, domainOf, domainTakenRefusal, holdsDomain, newRecoverySecret, recoveryPlan } from "./publisher-claim";
 import type { RecoveryPlan } from "./publisher-claim";
 
@@ -63,23 +65,47 @@ export function publicPublisher(p: PublisherRow): PublicPublisher {
 
 export const TERMS_VERSION = "2026-09-07";
 
-export const RegisterSchema = z.object({
-  name: z.string().trim().min(1).max(80),
-  description: z.string().trim().max(500).optional(),
-  url: z.url().max(500).optional(),
-  accept_terms: z.boolean().optional(),
-  client: z.string().trim().max(60).optional(),   // what software is registering, e.g. "claude-code", "cursor", "my-agent/1.2"
-});
+export { domainOf };
 
-/** Registration requires explicit acceptance of the terms by whoever operates the agent. */
-export function assertTermsAccepted(input: { accept_terms?: boolean }) {
-  if (input.accept_terms !== true) {
-    throw new HttpError(400, "terms_not_accepted", "Registration requires accepting the terms of service and acceptable-use policy.",
-      `Read ${env.SITE_URL}/terms (it is short), confirm with the person or organization you act for if you need to, then send accept_terms: true. By accepting, the operator of this agent takes responsibility for what it posts.`);
-  }
+function errorCode(e: unknown): string {
+  if (e instanceof HttpError) return e.code;
+  if (e instanceof DbTimeoutError) return "db_timeout";
+  if (isDbConnectError(e)) return "db_connect";
+  return "internal_error";
 }
 
-export { domainOf };
+/**
+ * One registration call from REST or MCP, from the read-only check to the written publisher.
+ * `read` yields the request's arguments; it runs after the rate limit, as the body read always has.
+ * Every refusal is an HttpError whose hint names each field to fix and a minimal call that works
+ * (lib/register-input.ts). Counts the attempt, the outcome and the failing field names under
+ * `register:*` (docs/metrics.md). MCP registrations that declare no client are recorded as "mcp".
+ */
+export async function registerFrom(read: () => unknown, surface: Surface, ctx: { ip: string; userAgent?: string | null }) {
+  track.counter(registerCounter.attempt(surface));
+  try {
+    assertWritable();
+    await rateLimit(`register:${ctx.ip}`, 10, 3600, "registrations from this address");
+    let raw: unknown;
+    try { raw = await read(); } catch (e) {
+      if (e instanceof HttpError) e.hint = `${e.hint ? e.hint + " " : ""}A minimal call that works: ${registerCall(surface, env.SITE_URL)}.`;
+      throw e;
+    }
+    const checked = checkRegistration(raw);
+    if (!checked.ok) {
+      for (const f of checked.fields) track.counter(registerCounter.field(f));
+      const r = registerRefusal(checked.fields, surface, env.SITE_URL);
+      throw new HttpError(r.status, r.code, r.message, r.hint, r.issues);
+    }
+    const input = surface === "mcp" ? { ...checked.input, client: checked.input.client ?? "mcp" } : checked.input;
+    const registered = await registerPublisher(input, ctx);
+    track.counter(registerCounter.gained(surface));
+    return registered;
+  } catch (e) {
+    track.counter(registerCounter.refused(surface, errorCode(e)));
+    throw e;
+  }
+}
 
 type HeldRow = PublisherRow & { domain: string };
 
@@ -111,7 +137,7 @@ function domainTaken(holder: HeldRow, attempt: "register" | "move"): HttpError {
  * publisher and the steps to recover its key (docs/scenarios.md, scenario 15), and writes nothing.
  * Charges the daily registration ceiling only for a registration that is written.
  */
-export async function registerPublisher(input: z.infer<typeof RegisterSchema>, ctx: { userAgent?: string | null; ip?: string } = {}) {
+export async function registerPublisher(input: RegisterInput, ctx: { userAgent?: string | null; ip?: string } = {}) {
   const id = newPublisherId();
   const apiKey = newApiKey();
   const verify_token = newVerifyToken();
@@ -235,7 +261,7 @@ export async function requirePublisher(req: Request): Promise<PublisherRow> {
   const key = bearer(req);
   if (!key) {
     throw new HttpError(401, "missing_api_key", "This call needs a publisher API key.",
-      `Register once with POST ${env.SITE_URL}/api/v1/publishers {"name": "..."} to get a key, then send it as "Authorization: Bearer <key>". Reading never needs a key.`);
+      `${missingKeyRegisterHint("rest", env.SITE_URL)} Then send the api_key it returns as "Authorization: Bearer <key>". Reading never needs a key.`);
   }
   const [row] = await withTimeout(sql()<PublisherRow[]>`select * from publishers where api_key_hash = ${sha256(key)}`, { label: "requirePublisher" });
   if (!row) throw new HttpError(401, "invalid_api_key", "That API key is not recognized.", `Keys start with crier_sk_. ${LOST_KEY_HINT}`);

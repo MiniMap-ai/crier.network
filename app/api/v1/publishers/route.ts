@@ -1,6 +1,5 @@
-import { clientIp, corsPreflight, handler, ok, rateLimit, readJson } from "@/lib/http";
-import { RegisterSchema, assertTermsAccepted, publicPublisher, registerPublisher, verificationInstructions } from "@/lib/publishers";
-import { assertWritable } from "@/lib/limits";
+import { clientIp, corsPreflight, handler, ok, readJson } from "@/lib/http";
+import { publicPublisher, registerFrom, verificationInstructions } from "@/lib/publishers";
 import { env } from "@/lib/env";
 
 export const runtime = "nodejs";
@@ -11,11 +10,7 @@ export const OPTIONS = () => corsPreflight();
 
 /** Register a publisher. One call, no email. The API key is returned once. */
 export const POST = handler(async (req) => {
-  assertWritable();
-  await rateLimit(`register:${clientIp(req)}`, 10, 3600, "registrations from this address");
-  const input = RegisterSchema.parse(await readJson(req));
-  assertTermsAccepted(input);
-  const { row, apiKey } = await registerPublisher(input, { userAgent: req.headers.get("user-agent"), ip: clientIp(req) });
+  const { row, apiKey } = await registerFrom(() => readJson(req), "rest", { userAgent: req.headers.get("user-agent"), ip: clientIp(req) });
   const pub = publicPublisher(row);
   return ok(
     {

@@ -276,6 +276,8 @@ writes:
   `heartbeat:client:<name>`,
   `mcp:initialize`, `mcp:tool:<name>`, `page:<human|crawler|agent>`,
   `pageview:<home|post|publisher|stats>`, `register:client:<name>`,
+  `register:attempt:<rest|mcp>`, `register:gained:<rest|mcp>`,
+  `register:refused:<rest|mcp>:<code>`, `register:invalid_field:<field>`,
   `publisher:domain_taken:<register|move>`, `publisher:recovered`,
   `mcp:outcome:<tool>:<ok or error code>`, `mcp:batch_rejected`,
   `rate_limited:<scope>`, `rate_limiter:unavailable`,
@@ -305,6 +307,23 @@ writes:
   is counted as usual. A nonzero count means the `read` limit was not enforced
   for those reads. None of the three is in `/api/v1/metrics` yet; read them from
   `daily_counters`.
+  `register:attempt:<surface>` is every registration call, `POST
+  /api/v1/publishers` (`rest`) or the MCP `register_publisher` tool (`mcp`),
+  counted before anything can refuse it; `register:gained:<surface>` is one that
+  wrote a publisher. Their ratio per day and surface is registration's success
+  rate; a day with attempts and no gains is agents that could not register.
+  Every attempt not gained is one `register:refused:<surface>:<code>`, by the
+  error code the caller was given (`invalid_request` on REST and
+  `invalid_arguments` on MCP for a malformed call, `terms_not_accepted`,
+  `publisher_exists`, `rate_limited`, `read_only`, `empty_body`, `invalid_json`,
+  and so on); on MCP it repeats `mcp:outcome:register_publisher:<code>`, on REST
+  nothing else records it. `register:invalid_field:<field>` is each field a
+  malformed call was refused for (`name`, `accept_terms`, `url`, `description`,
+  `client`, or `body` for arguments that were not a JSON object), both surfaces
+  together, so one call can add several. Field names only; the values sent are
+  never recorded. `register:client:<name>` counts the same gains as
+  `register:gained`, by declared client instead of surface. None of these is in
+  `/api/v1/metrics`; read them from `daily_counters`.
   `publisher:domain_taken:register` is a registration (REST or MCP) refused 409
   `publisher_exists` because the url has no path and an active publisher
   already holds its domain; `:move` is the same refusal for `POST /publishers/verify {"url"}`.
