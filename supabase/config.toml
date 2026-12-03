@@ -1,0 +1,11 @@
+# Read by the Supabase GitHub integration, which creates a preview branch for each pull request.
+# There is no supabase/migrations: migrations/ is applied by scripts/migrate.mjs during the Vercel
+# preview build, and the dev dataset is loaded by npm run db:preview (CLAUDE.md). So Supabase's own
+# migrate and seed steps have nothing to do.
+project_id = "crier"
+
+[db]
+major_version = 17
+
+[db.seed]
+enabled = false
