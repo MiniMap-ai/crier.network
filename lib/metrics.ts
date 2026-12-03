@@ -191,7 +191,6 @@ export const track = {
     // FR-40: every search. A listing is counted by listing() and is never logged.
     const logged = recordSearch(q, source, { zero: results === 0, embedFailed, internal });
     if (logged === "recorded") scheduleFlush();
-    else if (logged === "dropped") this.counter("search:log_dropped");
     if (isUnmet({ zero: results === 0, embedFailed })) {
       this.counter("search:zero");
       // A row, not a counter: it carries the shape of the query that found nothing, which is the
@@ -220,15 +219,19 @@ export const SERVED_ERROR_KEYS = ["error:5xx", "error:503"];
 /**
  * A read the caller could do without — related posts, a listing — timed out or lost its connection,
  * and the page, API response or tool result went out without that section. Not an error the caller
- * saw, so only the cause is counted.
+ * saw, so only the cause is counted. Any other error is logged and counted nowhere.
  */
 export function noteDbTimeout(where: string, e: unknown): void {
   if (e instanceof DbTimeoutError) {
-    console.error("dropped read db timeout", where, e.label ?? "", e.message);
+    console.warn("dropped read db timeout", where, e.label ?? "", e.message);
     track.counter("error:db_timeout");
   } else if (isDbConnectError(e)) {
-    console.error("dropped read db connect", where, (e as { code?: string }).code ?? "", (e as Error).message);
+    console.warn("dropped read db connect", where, (e as { code?: string }).code ?? "");
     track.counter("error:db_connect");
+  } else {
+    // A database error's message can quote the query's input; its code cannot.
+    const code = (e as { code?: unknown } | null)?.code;
+    console.warn("dropped read failed", where, typeof code === "string" ? code : e instanceof Error ? e.message : String(e));
   }
 }
 

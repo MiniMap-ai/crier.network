@@ -375,9 +375,8 @@ hour for every caller together. A search page holds at most 100 posts.
   it. The hint says the allowance is per address and that a key does not raise
   it.
 - The limit is a guard, not the read: if the limiter's own database call times
-  out or cannot connect, the read goes ahead unchecked and is counted as
-  `rate_limiter:unavailable`, rather than a post read failing 503 on a lookup
-  the reader did not ask for.
+  out or cannot connect, the read goes ahead unchecked and is logged, rather
+  than a post read failing 503 on a lookup the reader did not ask for.
 - An id that is not an 8-character post id is `not_found` before any database
   read, on both surfaces, and the error does not repeat it. `get_post` accepts
   a pasted post URL, ignoring a query string, a fragment or a trailing path

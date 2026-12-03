@@ -9,7 +9,7 @@ process.env.CRIER_DB_RESET_AFTER_TIMEOUTS = "3";
 // between, so the two shapes the guard has to tell apart are both reachable here.
 process.env.CRIER_DB_RESET_AFTER_MS = "100";
 
-const { DB_SIDE_TIMEOUT_MS, DB_TIMEOUT_MS, DbTimeoutError, __resetDbHealth, budget, isDbFailure, onOwnClient, retryIfConnectionLost, withTimeout, withTimeoutOr } = await import("../lib/db-timeout.ts");
+const { DB_SIDE_TIMEOUT_MS, DB_TIMEOUT_MS, DbTimeoutError, __resetDbHealth, budget, isDbFailure, onOwnClient, withTimeout } = await import("../lib/db-timeout.ts");
 
 type FakeQuery<T> = PromiseLike<T> & {
   execute: () => void;
@@ -115,12 +115,6 @@ test("a query still queued, or the one its connection is answering, is cancelled
   assert.ok(!mayCancel({ state: { pid: 1 }, active: false }), "written behind another: left alone");
 });
 
-test("withTimeoutOr falls back instead of throwing", async () => {
-  __resetDbHealth();
-  assert.deepEqual(await withTimeoutOr(fakeQuery<string[]>(), [], { label: "side" }), []);
-  assert.deepEqual(await withTimeoutOr(fakeQuery<string[]>({ value: ["a"], delayMs: 1 }), [], { label: "side" }), ["a"]);
-});
-
 // ---------- the pool guard ----------
 
 /** Stands in for the shared postgres.js client: records how it was asked to end. */
@@ -132,23 +126,25 @@ function fakeClient() {
 }
 const currentClient = () => (globalThis as { __crier_sql?: unknown }).__crier_sql;
 const forgetClient = () => { __resetDbHealth(); (globalThis as { __crier_sql?: unknown }).__crier_sql = undefined; };
+/** A read that never answers, waited on until its timeout and then dropped. */
+const timeOut = (opts?: Parameters<typeof withTimeout>[1]) => withTimeout(fakeQuery<string>(), opts).catch(() => null);
 
 test("a run of timeouts that outlives a read budget replaces the pool; a success in between does not", async () => {
   __resetDbHealth();
   const client = fakeClient();
 
   // Two timeouts, then a healthy read: the run is broken, so nothing is replaced.
-  await withTimeoutOr(fakeQuery<string>(), null);
-  await withTimeoutOr(fakeQuery<string>(), null);
+  await timeOut();
+  await timeOut();
   await withTimeout(fakeQuery<string>({ value: "ok", delayMs: 1 }));
   assert.equal(client.ended.length, 0, "a successful read must clear the run of timeouts");
   assert.equal(currentClient(), client);
 
   // Three in a row with nothing succeeding, the last landing two budgets after the first: a wedge,
   // so the client is replaced.
-  await withTimeoutOr(fakeQuery<string>(), null);
-  await withTimeoutOr(fakeQuery<string>(), null);
-  await withTimeoutOr(fakeQuery<string>(), null);
+  await timeOut();
+  await timeOut();
+  await timeOut();
   assert.equal(client.ended.length, 1, "the wedged client must be ended");
   assert.equal(currentClient(), undefined, "the next caller must build a fresh pool");
 
@@ -158,9 +154,9 @@ test("a run of timeouts that outlives a read budget replaces the pool; a success
 test("the replaced client is drained, not destroyed", async () => {
   __resetDbHealth();
   const client = fakeClient();
-  await withTimeoutOr(fakeQuery<string>(), null);
-  await withTimeoutOr(fakeQuery<string>(), null);
-  await withTimeoutOr(fakeQuery<string>(), null);
+  await timeOut();
+  await timeOut();
+  await timeOut();
   assert.equal(client.ended.length, 1);
   // `end({ timeout })` lets in-flight work finish for that many seconds; `timeout: 0` destroys the
   // sockets now, which is what served the 500s. Every wait is bounded by one of the two budgets, so
@@ -177,17 +173,17 @@ test("a burst of timeouts inside one read budget does not replace the pool", asy
   // Five concurrent reads on a cold instance reach their deadlines within the same few milliseconds
   // with the connections still coming up: five in a row, and no evidence the pool is wedged.
   await Promise.all([
-    withTimeoutOr(fakeQuery<string>(), null, { ms: 20, label: "relatedPosts" }),
-    withTimeoutOr(fakeQuery<string>(), null, { ms: 20, label: "relatedPosts" }),
-    withTimeoutOr(fakeQuery<string>(), null, { ms: 20, label: "relatedPosts:embedding" }),
-    withTimeoutOr(fakeQuery<string>(), null, { ms: 40, label: "getPostRow" }),
-    withTimeoutOr(fakeQuery<string>(), null, { ms: 40, label: "getPostRow" }),
+    timeOut({ ms: 20, label: "relatedPosts" }),
+    timeOut({ ms: 20, label: "relatedPosts" }),
+    timeOut({ ms: 20, label: "relatedPosts:embedding" }),
+    timeOut({ ms: 40, label: "getPostRow" }),
+    timeOut({ ms: 40, label: "getPostRow" }),
   ]);
   assert.equal(client.ended.length, 0, "a burst inside one budget must not replace the pool");
   assert.equal(currentClient(), client);
   // The run is still open: one more timeout past the floor is enough.
   await new Promise((r) => setTimeout(r, 100));
-  await withTimeoutOr(fakeQuery<string>(), null, { ms: 5 });
+  await timeOut({ ms: 5 });
   assert.equal(client.ended.length, 1, "a run that outlives the budget is a wedge whatever started it");
   forgetClient();
 });
@@ -210,10 +206,10 @@ test("a read answered on the fallback client does not clear the shared pool's ru
   __resetDbHealth();
   const client = fakeClient();
   const fallback = onOwnClient(budget(1000));
-  await withTimeoutOr(fakeQuery<string>(), null);
-  await withTimeoutOr(fakeQuery<string>(), null);
+  await timeOut();
+  await timeOut();
   await withTimeout(fakeQuery<string>({ value: "ok", delayMs: 1 }), fallback("getPostRow"));
-  await withTimeoutOr(fakeQuery<string>(), null);
+  await timeOut();
   assert.equal(client.ended.length, 1, "a wedged shared pool must still be replaced while its reads are rescued elsewhere");
   forgetClient();
 });
@@ -222,53 +218,15 @@ test("timeouts on the fallback client do not replace the shared pool", async () 
   __resetDbHealth();
   const client = fakeClient();
   const fallback = onOwnClient(budget(60));
-  for (let i = 0; i < 4; i++) await withTimeoutOr(fakeQuery<string>(), null, fallback("getPostRow"));
+  for (let i = 0; i < 4; i++) await timeOut(fallback("getPostRow"));
   assert.equal(client.ended.length, 0);
   assert.equal(currentClient(), client);
   forgetClient();
 });
 
-// ---------- one more try when the connection, not the budget, is what failed ----------
+// ---------- connection failures, as distinct from timeouts ----------
 
 const lostConnection = (code: string) => Object.assign(new Error(`write ${code} aws-0-us-east-1.pooler.supabase.com:6543`), { code });
-
-test("a read that lost its connection is tried once more, and the second answer is the answer", async () => {
-  let attempts = 0;
-  const value = await retryIfConnectionLost(async () => {
-    attempts++;
-    if (attempts === 1) throw lostConnection("CONNECTION_DESTROYED");
-    return "row";
-  });
-  assert.equal(value, "row");
-  assert.equal(attempts, 2);
-});
-
-test("a read that answers is not tried again, and one that times out is not either", async () => {
-  let attempts = 0;
-  assert.equal(await retryIfConnectionLost(async () => { attempts++; return "row"; }), "row");
-  assert.equal(attempts, 1);
-
-  attempts = 0;
-  const err = await retryIfConnectionLost(async () => { attempts++; throw new DbTimeoutError(5500, "getPostRow"); }).then(() => null, (e: unknown) => e);
-  assert.ok(err instanceof DbTimeoutError, "a timeout has spent the budget; there is nothing to retry with");
-  assert.equal(attempts, 1);
-});
-
-test("a second lost connection is the caller's to handle; only one more try is ever made", async () => {
-  let attempts = 0;
-  const err = await retryIfConnectionLost(async () => { attempts++; throw lostConnection(attempts === 1 ? "CONNECTION_DESTROYED" : "08006"); }).then(() => null, (e: unknown) => e);
-  assert.equal((err as { code?: string }).code, "08006");
-  assert.equal(attempts, 2);
-});
-
-test("an application error is not a lost connection and is not retried", async () => {
-  let attempts = 0;
-  const err = await retryIfConnectionLost(async () => { attempts++; throw Object.assign(new Error("invalid input syntax"), { code: "22P02" }); }).then(() => null, (e: unknown) => e);
-  assert.equal((err as { code?: string }).code, "22P02");
-  assert.equal(attempts, 1);
-});
-
-// ---------- connection failures, as distinct from timeouts ----------
 
 test("a connection-level failure is recognised by its code, whoever raised it", async () => {
   const { isDbConnectError } = await import("../lib/db-timeout.ts");

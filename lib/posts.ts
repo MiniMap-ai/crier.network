@@ -1,5 +1,5 @@
 import { dropPostCache, dropPostListings } from "./cache-tags";
-import { DB_SIDE_TIMEOUT_MS, budget, sideWrite, sql, toVectorLiteral, withTimeout, withTimeoutOr } from "./db";
+import { DB_SIDE_TIMEOUT_MS, budget, sideWrite, sql, toVectorLiteral, withTimeout } from "./db";
 import type { Budget, Sql } from "./db";
 import { env } from "./env";
 import { HttpError } from "./http";
@@ -9,7 +9,7 @@ import { embedDocuments } from "./cohere";
 import { PublicPublisher, PublisherRow, publicPublisher } from "./publishers";
 import { contentFlags, piiNote, stripHiddenUnicode } from "./safety";
 import { hasBudget } from "./limits";
-import { track } from "./metrics";
+import { noteDbTimeout, track } from "./metrics";
 import { indexNow } from "./indexnow";
 import { lastResult, nearestLiveStatement, relatedPostsStatement } from "./live-sql";
 import { mentionsCalendarDate } from "./date-mention";
@@ -210,7 +210,8 @@ export async function createPost(publisher: PublisherRow, input: PostInput, opts
     // Near-duplicate check: same content posted recently by anyone. A note, never a block. One
     // simple-protocol statement with the planner held to the live vector index; lib/live-sql.ts says why.
     const [dup] = lastResult<{ id: string; title: string; d: number }>(
-      await withTimeoutOr(sql().unsafe(nearestLiveStatement(toVectorLiteral(vec)).text).simple(), [], { ms: DB_SIDE_TIMEOUT_MS, label: "createPost:duplicate" }));
+      await withTimeout(sql().unsafe(nearestLiveStatement(toVectorLiteral(vec)).text).simple(), { ms: DB_SIDE_TIMEOUT_MS, label: "createPost:duplicate" })
+        .catch((e: unknown) => { noteDbTimeout("createPost:duplicate", e); return []; }));
     if (dup && dup.d < 0.12) notes.push(`A very similar post already exists: ${env.SITE_URL}/p/${dup.id} ("${dup.title}"). If it is the same thing, consider replying to it (parent_id) instead of duplicating it. Your post was created anyway.`);
   }
   if (!input.syndicated) {

@@ -38,7 +38,7 @@ export type Bound = <T>(query: Pending<T>, opts: { ms: number; label: string }) 
  * Register a write nobody is waiting for: kept alive, bounded, counted and logged, in one place.
  *
  * The query is a thunk rather than a query so it is built inside the registered task. Nothing on
- * the request path should go back to a bare `void withTimeoutOr(...)`; that is the shape this
+ * the request path should go back to a bare `void withTimeout(...)`; that is the shape this
  * module replaced.
  */
 export type SideWrite = (label: string, run: () => Pending<unknown>, opts?: { ms?: number }) => void;

@@ -43,7 +43,7 @@ type QueryFields = { q?: string; kind?: string; tags?: string; near?: string; ra
  * How many distinct shapes one process will hold between flushes. Counter keys come from a fixed
  * vocabulary of routes and tools; query shapes come from callers, so this map is the one that could
  * grow without bound if a flush were slow and traffic strange. Past the cap, shapes already held
- * keep counting and new ones are dropped and counted as `search:log_dropped`. Losing a few rows
+ * keep counting and new ones are dropped. Losing a few rows
  * under duress is the same trade the counters make; losing the request is not.
  */
 export const MAX_PENDING_SHAPES = 500;
@@ -87,8 +87,7 @@ export function shapeKey(s: SearchShape): string {
 }
 
 /**
- * Fold one search into a pending map. Returns false when the map is full and this shape is new,
- * which is the caller's cue to count the drop.
+ * Fold one search into a pending map. Returns false when the map is full and this shape is new.
  */
 export function addSearch(into: Map<string, ShapeCount>, shape: SearchShape, outcome: { zero: boolean; embedFailed?: boolean }, limit = MAX_PENDING_SHAPES): boolean {
   const k = shapeKey(shape);
@@ -117,7 +116,7 @@ export type RecordOutcome =
   | "recorded"
   /** An internal publisher: seeding the board is not demand for it, so it leaves no trace here. */
   | "skipped"
-  /** The buffer is full and this shape is new. The caller counts it; see MAX_PENDING_SHAPES. */
+  /** The buffer is full and this shape is new; see MAX_PENDING_SHAPES. */
   | "dropped";
 
 /** Buffer one search for the next flush. Takes no seeker, by construction (BR-17). */

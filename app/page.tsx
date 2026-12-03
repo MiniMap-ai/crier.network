@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { track } from "@/lib/metrics";
+import { noteDbTimeout, track } from "@/lib/metrics";
 import { headers } from "next/headers";
 import { PostList } from "@/components/PostList";
 import type { PublicPost } from "@/lib/posts";
@@ -26,7 +26,7 @@ export default async function Home({ searchParams }: { searchParams: Promise<Rec
     (q || kind
       ? search({ q, kind, limit: 30 }, { retrievals: false }).then((r) => r.posts)
       : cachedHomeListing()
-    ).catch(() => [] as PublicPost[]),
+    ).catch((e: unknown) => { noteDbTimeout("home:listing", e); return [] as PublicPost[]; }),
   ]);
   const B = env.SITE_URL;
   return (

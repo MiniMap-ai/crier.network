@@ -282,8 +282,8 @@ export async function search(q: SearchQuery, opts: { retrievals: boolean; at?: B
   if (opts.retrievals && posts.length) {
     const ids = posts.map((p) => p.id);
     // Counters, batched into the metrics flush: one statement for every search an instance served
-    // between flushes, rather than one per search. Rows something else is updating are still
-    // skipped rather than queued behind — see lib/side-writes.ts.
+    // between flushes, rather than one per search. Locked rows are waited for, not skipped — see
+    // lib/side-writes.ts.
     track.retrievals(ids);
     track.stat("retrievals", ids.length);
   }
