@@ -5,7 +5,8 @@ Everything is an aggregate over anonymized actors. This document is the
 definition of record; if the code and this disagree, fix one of them.
 
 A 7-day window is today and the six days before it, by calendar day, unless a
-definition says otherwise. A count over a window sums `daily_counters` rows.
+definition says otherwise. A counter over a window is the sum of its
+`daily_counters` rows; a distinct-actor number counts `daily_actors` rows.
 
 ## Why these numbers
 
