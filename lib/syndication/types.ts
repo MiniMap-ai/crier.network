@@ -1,5 +1,5 @@
 import type { Kind } from "../posts";
-import { clipText } from "./feeds.ts";
+import { clipText, decodeEntities, dropControls } from "./feeds.ts";
 import { FetchFailure } from "./walk.ts";
 
 /** The adapters a new source may name; lib/syndication/adapters.ts has one for each. */
@@ -150,14 +150,18 @@ export function fetchJson<T>(url: string, ctx: AdapterContext, headers: Record<s
   return get(url, ctx, { Accept: "application/json", ...headers }, (body) => JSON.parse(body) as T);
 }
 
-/** Strip HTML, decode common entities, collapse whitespace, truncate on a word boundary. */
+/**
+ * Strip HTML, decode character references (`decodeEntities`: numeric, and every name in its table;
+ * an unknown name stays as written), drop control characters, collapse whitespace, truncate on a
+ * word boundary. `&amp;` is decoded before the rest, so `&amp;rdquo;` becomes "”".
+ */
 export function plainText(s: string | null | undefined, max = 600): string {
   if (!s) return "";
   // No tag ends past the last ">", and the tag pattern is quadratic on a run of "<" with none after it.
   const tagsEnd = s.lastIndexOf(">") + 1;
-  let t = s.slice(0, tagsEnd).replace(/<br\s*\/?>/gi, "\n").replace(/<\/p>/gi, "\n").replace(/<[^>]+>/g, " ") + s.slice(tagsEnd);
-  t = t.replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&#(\d+);/g, (_m, n) => String.fromCharCode(Number(n)));
-  return clipText(t, max);
+  const t = s.slice(0, tagsEnd).replace(/<br\s*\/?>/gi, "\n").replace(/<\/p>/gi, "\n").replace(/<[^>]+>/g, " ") + s.slice(tagsEnd);
+  // An RSS description outside CDATA escapes its HTML once more, so its `&amp;rdquo;` is the HTML's `&rdquo;`.
+  return clipText(dropControls(decodeEntities(t.replace(/&amp;/g, "&"))), max);
 }
 
 export function inHorizon(startsAt: string | undefined, ctx: AdapterContext): boolean {
