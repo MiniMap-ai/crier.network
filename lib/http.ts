@@ -219,8 +219,8 @@ export function bearer(req: Request): string | null {
  * `at("...")` from that budget, so the limiter cannot push it past its maxDuration. A refusal is
  * counted as `rate_limited:<scope>` (docs/metrics.md) and carries the window length as retryAfter.
  * With `failOpen`, which read routes pass, the wait is capped at FAIL_OPEN_LIMIT_MS, and a database
- * failure in the limiter's own read lets the request through, counted as `rate_limiter:unavailable`,
- * and returns null; any other error, and a 429, still throws.
+ * failure in the limiter's own read lets the request through with a warning logged, and returns
+ * null; any other error, and a 429, still throws.
  */
 export async function rateLimit(key: string, limit: number, windowSeconds: number, what: string, opts: { ms?: number; label?: string; failOpen?: boolean } = {}): Promise<number | null> {
   const { failOpen = false, ...wait } = opts;
@@ -229,8 +229,7 @@ export async function rateLimit(key: string, limit: number, windowSeconds: numbe
     [row] = await withTimeout(sql()<{ remaining: number }[]>`select rate_limit_hit(${key}, ${limit}, ${windowSeconds}) as remaining`, { label: "rateLimit", ...wait, ms: limiterWaitMs(wait.ms, failOpen) });
   } catch (e) {
     if (!failOpen || !isDbFailure(e)) throw e;
-    console.error("rateLimit unavailable", limitScope(key), (e as Error).message);
-    track.counter("rate_limiter:unavailable");
+    console.warn("rateLimit unavailable", limitScope(key), (e as Error).message);
     return null;
   }
   const remaining = row?.remaining ?? 0;

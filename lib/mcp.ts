@@ -460,7 +460,6 @@ export async function handleMcpPost(req: Request): Promise<Response> {
   }
   const checked = checkBatch(body);
   if (!checked.ok) {
-    if (checked.reason === "too_large") track.counter("mcp:batch_rejected");
     return Response.json(rpcError(null, -32600, checked.message, checked.data), { status: 400 });
   }
   const msgs = checked.msgs as JsonRpcRequest[];

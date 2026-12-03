@@ -20,7 +20,7 @@ import { POSTS_TAG, postTag } from "./cache-tags";
 import { DB_SIDE_TIMEOUT_MS, DB_TIMEOUT_MS, budget } from "./db";
 import type { Budget } from "./db";
 import { PublicPost, getPostRow, indexable, publicPost, relatedPosts, repliesFor } from "./posts";
-import { metricsSnapshot, noteDbTimeout, track } from "./metrics";
+import { metricsSnapshot, noteDbTimeout } from "./metrics";
 import { METRICS_MAX_AGE_S, METRICS_RETRY_AFTER_S, METRICS_REVALIDATE_S, boundedAge } from "./metrics-freshness";
 import { primaryRead } from "./page-read";
 import { search } from "./search";
@@ -100,15 +100,13 @@ export const cachedMetricsSnapshot = unstable_cache(
 /**
  * The metrics snapshot for /api/v1/metrics and /stats: the cached one, unless it is older than
  * METRICS_MAX_AGE_S, in which case a freshly computed one. If computing fails, the stale one is
- * served and counted. docs/metrics.md says how old that makes the numbers a reader sees.
+ * served. docs/metrics.md says how old that makes the numbers a reader sees.
  */
 export const freshMetricsSnapshot = boundedAge(cachedMetricsSnapshot, () => metricsSnapshot(), {
   maxAgeMs: METRICS_MAX_AGE_S * 1000,
   retryAfterMs: METRICS_RETRY_AFTER_S * 1000,
   onComputeFailed: (e) => {
     console.error("metrics snapshot failed", e instanceof Error ? e.message : String(e));
-    track.counter("metrics:snapshot_failed");
     noteDbTimeout("metrics-snapshot", e);
   },
-  onStaleServed: () => track.counter("metrics:stale_served"),
 });

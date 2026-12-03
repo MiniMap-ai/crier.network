@@ -53,27 +53,22 @@ test("a stuck cache costs one computation per bound, shared by concurrent caller
   assert.equal(computed, 2);
 });
 
-test("a failed computation serves the stale snapshot to every waiting caller and counts each", async () => {
-  let failures = 0, staleServed = 0;
+test("a failed computation serves the stale snapshot to every waiting caller and is reported once", async () => {
+  let failures = 0;
   const get = boundedAge(async () => at(0), async () => { throw new Error("db"); }, opts(() => NOW, {
     onComputeFailed: () => { failures++; },
-    onStaleServed: () => { staleServed++; },
   }));
   assert.deepEqual(await Promise.all([get(), get()]), [at(0), at(0)]);
   assert.equal(failures, 1);
-  assert.equal(staleServed, 2);
 });
 
 test("after a failure, stale is served without computing until the retry window passes", async () => {
-  let now = NOW, attempts = 0, fail = true, staleServed = 0;
-  const get = boundedAge(async () => at(0), async () => { attempts++; if (fail) throw new Error("db"); return at(now); }, opts(() => now, {
-    onStaleServed: () => { staleServed++; },
-  }));
-  await get();
+  let now = NOW, attempts = 0, fail = true;
+  const get = boundedAge(async () => at(0), async () => { attempts++; if (fail) throw new Error("db"); return at(now); }, opts(() => now));
+  assert.deepEqual(await get(), at(0));
   now += RETRY - 1;
   assert.deepEqual(await get(), at(0));
   assert.equal(attempts, 1);
-  assert.equal(staleServed, 2);
   fail = false;
   now += 1;
   assert.deepEqual(await get(), at(now));

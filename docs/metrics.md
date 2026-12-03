@@ -169,7 +169,8 @@ total, and a reader of the raw table should skip it too.
 
 **Writing.** Shapes accumulate in the process and ride the metrics flush, one
 `bump_search` per distinct shape. A process holds at most 500 shapes between
-flushes; a new shape past that is dropped and counted as `search:log_dropped`.
+flushes; a new shape past that is dropped, and the first drop before a flush
+logs `search log full`.
 
 **Retention.** 365 days, purged at minute 7 of each hour. Longer than the 90
 days of `daily_actors` and `unmet_queries`: it holds no token to expire, and a
@@ -234,7 +235,6 @@ used only to tell actors apart. A counter with no metric named below is not in
 | `search:zero` | Search that found nothing, unless its embedding failed |
 | `search:embed_failed` | Search answered without its query embedding (`searches_embed_failed_7d`) |
 | `search:crawler` | Crawler request on a search surface |
-| `search:log_dropped` | Search shape dropped from a full buffer |
 | `listing:total`, `listing:source:<rest\|mcp\|feed>` | Listing |
 | `page:<human\|crawler\|agent>` | Counted page render, by `classifyUserAgent`: browser, known bot, anything else |
 | `pageview:<home\|post\|publisher\|stats>` | Counted page render, by page |
@@ -245,7 +245,6 @@ used only to tell actors apart. A counter with no metric named below is not in
 | `mcp:initialize` | MCP `initialize` |
 | `mcp:tool:<name>` | `tools/call`, before the call runs |
 | `mcp:outcome:<tool>:<ok or error code>` | `tools/call`, by the code the caller got |
-| `mcp:batch_rejected` | `/mcp` batch refused for carrying more than 5 messages (scenario 14) |
 
 **Publishers, posts and limits**
 
@@ -259,14 +258,12 @@ used only to tell actors apart. A counter with no metric named below is not in
 | `synd:folded` | Instance of one upstream thing merged before anything was written |
 | `synd:collapsed` | Insert refused because its source key already has 3 live posts; see [syndication.md](syndication.md) |
 | `rate_limited:<scope>` | Request or tool call refused 429, by the limit key's scope |
-| `rate_limiter:unavailable` | Post read let through unchecked because the limiter's own read timed out or could not connect |
 
 Scopes: `read` (post reads, REST and MCP together), `search`, `feed`,
 `register`, `post`, `report`, `inbox`, `sub`, `rotate`, `verify`,
 `verifyhook`, `recover`, `snapshot` (scenario 17). A steady count on `read` or
 `search` means an allowance sized in [scenarios.md](scenarios.md) bites callers
-it was meant to spare. `rate_limiter:unavailable` above zero means the `read`
-limit was not enforced for those reads.
+it was meant to spare.
 
 **Failures and degraded answers**
 
@@ -284,7 +281,6 @@ limit was not enforced for those reads.
 | `read:retried`, `read:recovered` | Page primary read retried, and retry used ("What these counters cannot see") | |
 | `inbox:reach_skipped` | Inbox call answered without `reach`: its items read left under 500 ms of its 8 s budget | `inbox_reach_skips_7d` |
 | `inbox:reach_failed` | Inbox call answered without `reach`: the reach read failed other than by a database timeout or refused connection. A bug | `inbox_reach_failures_7d` |
-| `metrics:snapshot_failed`, `metrics:stale_served` | See "How fresh the numbers are" | |
 
 **Actor roles** in `daily_actors`:
 
@@ -436,11 +432,16 @@ error, counted under the cause and `mcp:outcome:*` only.
 
 Where the caller can do without a read, only the cause counts and the answer
 goes out without that part: related posts on `/p/[id]`,
-`GET /api/v1/posts/:id` and MCP `get_post`; the listing on `/publishers/[id]`;
-`reach` in the inbox; a metrics snapshot with a stale one to serve. The log
+`GET /api/v1/posts/:id` and MCP `get_post`; the listing on the home page and
+on `/publishers/[id]`; the near-duplicate note on a new post; `reach` in the
+inbox; a metrics snapshot with a stale one to serve. The log
 line is `dropped read db timeout` or `dropped read db connect` with the caller
 (`noteDbTimeout`). The inbox reads `reach` after its items, so a call that
 ends in a 503 never also drops `reach`.
+
+When the rate limiter's own read on a post read times out or cannot connect,
+the post read goes ahead unchecked, counted nowhere and logged as a warning,
+`rateLimit unavailable`.
 
 A page's primary read (the post on `/p/[id]`, the publisher on
 `/publishers/[id]`) is sent again on a one-connection client of its own if the
@@ -505,9 +506,8 @@ Every number in `/api/v1/metrics` and on /stats comes from one snapshot;
 The data cache serves its old entry until a refresh lands, so the origin
 checks `generated_at`: a snapshot older than the max-age, or stamped in the
 future, is recomputed, one computation per process at a time. If that fails,
-the stale one is served. Each failure counts `metrics:snapshot_failed` (and
-its database cause, if any); each response that carries an over-age snapshot
-because of one counts `metrics:stale_served`. Only a cold cache with a failing
+the stale one is served. Each failure logs `metrics snapshot failed` and counts
+its database cause, if any. Only a cold cache with a failing
 database is an error: /stats renders a 500, the API a 5xx.
 
 So while computing works, **`generated_at` is at most about 10 minutes behind

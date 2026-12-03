@@ -11,15 +11,14 @@
  *
  * Everything on the request path goes through withTimeout. It lives in its own module, free of
  * imports, so it can be unit-tested without a database or a bundler. noteTimeout replaces the client
- * when reads have done nothing but time out for longer than one is allowed to wait;
- * retryIfConnectionLost reruns a read that lost its connection rather than its budget.
+ * when reads have done nothing but time out for longer than one is allowed to wait.
  *
- * A bound is not enough on its own for a write nobody awaits. `void withTimeoutOr(...)` on the
+ * A bound is not enough on its own for a write nobody awaits. `void withTimeout(...)` on the
  * request path leaves the promise and this module's timer unregistered, so Fluid compute may
  * suspend the instance under them and the timer fires, cancels and logs inside a later, unrelated
  * invocation — the `bumpViews` group of 2026-09-10. Use `sideWrite` from lib/db.ts for those: it
  * registers the work with the platform, applies the same bound, and counts the loss. Nothing on
- * the request path should go back to a bare `void withTimeoutOr(...)`.
+ * the request path should go back to a bare `void withTimeout(...)`.
  */
 
 function int(name: string, fallback: number): number {
@@ -170,14 +169,6 @@ export function withTimeout<T>(query: Pending<T>, opts: WaitOpts = {}): Promise<
   );
 }
 
-/** Same budget as withTimeout, for a read whose absence the caller can render around. */
-export function withTimeoutOr<T, F>(query: Pending<T>, fallback: F, opts: WaitOpts = {}): Promise<T | F> {
-  return withTimeout(query, opts).catch((e: unknown) => {
-    console.error("db read failed", opts.label ?? "", (e as Error).message);
-    return fallback;
-  });
-}
-
 /**
  * One shared deadline for every read a single request makes. Without it a page that issues four
  * reads has a four-times budget and can still outlive the route's maxDuration; with it, the whole
@@ -204,22 +195,6 @@ const MIN_BUDGET_MS = 100;
 export function budget(totalMs: number = DB_TIMEOUT_MS): Budget {
   const until = Date.now() + totalMs;
   return (label: string) => ({ ms: Math.max(MIN_BUDGET_MS, until - Date.now()), label });
-}
-
-/**
- * Run a read once more if it died with its connection rather than its budget: a class-08 or
- * postgres.js connection code means the socket went away, and the next `sql()` hands out a live
- * one. A timeout is not retried; the budget is spent. Reads only: a write whose connection was lost
- * may have applied, which is why the metrics flush never retries its statements.
- */
-export async function retryIfConnectionLost<T>(attempt: () => Promise<T>): Promise<T> {
-  try {
-    return await attempt();
-  } catch (e) {
-    if (!isDbConnectError(e)) throw e;
-    console.warn("db read lost its connection; trying once more", (e as { code?: string }).code ?? "", (e as Error).message);
-    return await attempt();
-  }
 }
 
 /** Test seam: forget how many reads have timed out in a row. */

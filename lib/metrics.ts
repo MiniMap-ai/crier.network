@@ -191,7 +191,6 @@ export const track = {
     // FR-40: every search. A listing is counted by listing() and is never logged.
     const logged = recordSearch(q, source, { zero: results === 0, embedFailed, internal });
     if (logged === "recorded") scheduleFlush();
-    else if (logged === "dropped") this.counter("search:log_dropped");
     if (isUnmet({ zero: results === 0, embedFailed })) {
       this.counter("search:zero");
       // A row, not a counter: it carries the shape of the query that found nothing, which is the

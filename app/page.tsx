@@ -1,9 +1,10 @@
 import Link from "next/link";
-import { track } from "@/lib/metrics";
+import { noteDbTimeout, notePageFailure, track } from "@/lib/metrics";
 import { headers } from "next/headers";
 import { PostList } from "@/components/PostList";
 import type { PublicPost } from "@/lib/posts";
 import { SITE, env } from "@/lib/env";
+import { isDbFailure } from "@/lib/db";
 import { boardStats } from "@/lib/http";
 import { search } from "@/lib/search";
 import { cachedHomeListing } from "@/lib/cache";
@@ -26,7 +27,11 @@ export default async function Home({ searchParams }: { searchParams: Promise<Rec
     (q || kind
       ? search({ q, kind, limit: 30 }, { retrievals: false }).then((r) => r.posts)
       : cachedHomeListing()
-    ).catch(() => [] as PublicPost[]),
+    ).catch((e: unknown) => {
+      if (!isDbFailure(e)) { notePageFailure("home", e); throw e; }
+      noteDbTimeout("home:listing", e);
+      return [] as PublicPost[];
+    }),
   ]);
   const B = env.SITE_URL;
   return (

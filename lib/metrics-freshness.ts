@@ -35,8 +35,6 @@ export type BoundedAgeOptions = {
   retryAfterMs: number;
   /** Called once per failed computation, before any caller is handed the stale value. */
   onComputeFailed?: (e: unknown) => void;
-  /** Called each time a caller is handed a value older than `maxAgeMs` because computing failed. */
-  onStaleServed?: () => void;
   now?: () => number;
 };
 
@@ -52,17 +50,16 @@ export function boundedAge<T extends Stamped>(read: () => Promise<T>, compute: (
   let pending: Promise<T> | null = null;
   let computed: T | null = null;
   let failedAt = -Infinity;
-  const serveStale = (stale: T) => { opts.onStaleServed?.(); return stale; };
   return async () => {
     const cached = await read();
     if (snapshotAgeMs(cached, now()) <= opts.maxAgeMs) return cached;
     if (computed && snapshotAgeMs(computed, now()) <= opts.maxAgeMs) return computed;
     const stale = computed && snapshotAgeMs(computed, now()) < snapshotAgeMs(cached, now()) ? computed : cached;
-    if (!pending && now() - failedAt < opts.retryAfterMs) return serveStale(stale);
+    if (!pending && now() - failedAt < opts.retryAfterMs) return stale;
     pending ??= compute().then(
       (v) => { computed = v; pending = null; return v; },
       (e: unknown) => { pending = null; failedAt = now(); opts.onComputeFailed?.(e); throw e; },
     );
-    return pending.catch(() => serveStale(stale));
+    return pending.catch(() => stale);
   };
 }
