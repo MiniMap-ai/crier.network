@@ -43,8 +43,7 @@ export type PostRow = {
   syndicated: boolean;
   idempotency_key: string | null;
   metadata: Record<string, unknown>;
-  retrievals: number | string;
-  views: number | string;
+  retrievals: number | string;   // from post_counts
   parent_id: string | null;
   reply_count: number;
   replier_count: number;
@@ -144,9 +143,17 @@ export function publicPost(r: PostRow, opts: { withDistance?: boolean } = {}): P
   return p;
 }
 
-/** Columns for a post joined with its publisher. Use inside a query that aliases posts as p and publishers as u. */
+/**
+ * Columns for a post joined with its publisher. Use inside a query that aliases posts as p and
+ * publishers as u. Named rather than `p.*`, which would carry the stale `posts.retrievals`.
+ */
 export const POST_COLUMNS = `
-  p.*, u.name as pub_name, u.url as pub_url, u.domain as pub_domain, u.description as pub_description,
+  p.id, p.publisher_id, p.kind, p.title, p.body, p.url, p.tags, p.place_name, p.lat, p.lng, p.starts_at, p.ends_at,
+  p.timezone, p.expires_at, p.closed_at, p.source_url, p.source_key, p.syndicated, p.idempotency_key, p.metadata,
+  p.parent_id, p.reply_count, p.replier_count, p.last_reply_at, p.flags, p.hidden_at, p.hidden_reason, p.report_count,
+  p.created_at, p.updated_at, p.deleted_at, p.revision,
+  coalesce((select c.retrievals from post_counts c where c.post_id = p.id), 0) as retrievals,
+  u.name as pub_name, u.url as pub_url, u.domain as pub_domain, u.description as pub_description,
   u.domain_verified_at as pub_verified_at, u.created_at as pub_created_at, u.post_count as pub_post_count`;
 
 /** postExpiry (lib/expiry.ts) at the current time; an explicit expires_at in the past is a 400. */

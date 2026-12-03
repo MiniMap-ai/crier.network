@@ -89,13 +89,13 @@ export function reachFor(publisher: PublisherRow, at: Budget, where: string): Pr
   // `live` lets the partial index on live rows serve a publisher with a long history; the sweep
   // that clears it runs once a minute, so the clock is still checked.
   const read = async (ms: number) => reachFrom(await withTimeout(sql()<ReachRow[]>`
-      select id, title, kind, created_at, expires_at, views, retrievals, reply_count, replier_count,
-             count(*) over () as total_posts, sum(views) over () as total_views,
-             sum(retrievals) over () as total_retrievals, sum(reply_count) over () as total_replies
-        from posts
-       where publisher_id = ${publisher.id} and parent_id is null and live
-         and deleted_at is null and hidden_at is null and closed_at is null and expires_at > now()
-       order by created_at desc, id desc
+      select p.id, p.title, p.kind, p.created_at, p.expires_at, coalesce(c.views, 0) as views, coalesce(c.retrievals, 0) as retrievals,
+             p.reply_count, p.replier_count, count(*) over () as total_posts, sum(c.views) over () as total_views,
+             sum(c.retrievals) over () as total_retrievals, sum(p.reply_count) over () as total_replies
+        from posts p left join post_counts c on c.post_id = p.id
+       where p.publisher_id = ${publisher.id} and p.parent_id is null and p.live
+         and p.deleted_at is null and p.hidden_at is null and p.closed_at is null and p.expires_at > now()
+       order by p.created_at desc, p.id desc
        limit ${REACH_POST_LIMIT}`, { ms, label }), env.SITE_URL);
   return readReach(remainingMs, read, {
     capMs: DB_SIDE_TIMEOUT_MS,
