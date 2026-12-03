@@ -35,7 +35,7 @@ export const EMBED_RETRY_BACKOFF_MS = 500;
 /**
  * Should a failed attempt be made once more? Only the first attempt is ever retried, and only when
  * the caller passed a deadline (epoch milliseconds) that the pause plus a full second attempt fits
- * before. A caller without one, such as a search inside a 10 s route, never retries. A 4xx other
+ * before. A caller without one, such as a search, never retries. A 4xx other
  * than 429 is a request Cohere will refuse again, so it is not retried.
  */
 export function shouldRetryEmbed(f: EmbedFailure, at: { attempt: number; now: number; deadline?: number; attemptMs: number }): boolean {

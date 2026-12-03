@@ -11,6 +11,7 @@ export const EMBED_DIMS = 1024;
 
 const DOCUMENT_TIMEOUT_MS = 8000;
 const QUERY_TIMEOUT_MS = 5000;
+const RERANK_TIMEOUT_MS = 6000;
 
 /** `failure` is absent when no key is configured and nothing was sent. */
 type Outcome<T> = { ok: true; value: T } | { ok: false; failure?: EmbedFailure };
@@ -95,7 +96,7 @@ export async function rerank(query: string, docs: string[], topN: number): Promi
     query: query.slice(0, 1000),
     documents: docs.map((d) => d.slice(0, 4000)),
     top_n: Math.min(topN, docs.length),
-  }, 6000);
+  }, RERANK_TIMEOUT_MS);
   if (!r.ok) return null;
   return r.value.results.map((x) => ({ index: x.index, score: x.relevance_score }));
 }

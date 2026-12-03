@@ -11,7 +11,8 @@ import { searchCounting } from "@/lib/user-agent";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-export const maxDuration = 30;
+// GET waits as /api/v1/search does.
+export const maxDuration = 45;
 
 export const OPTIONS = () => corsPreflight();
 
@@ -36,10 +37,10 @@ export const POST = handler(async (req) => {
 
 /** Listing is just search without a query. Same grammar. */
 export const GET = handler(async (req) => {
-  await rateLimit(`search:${clientIp(req)}`, 600, 600, "searches from this address");
+  const at = budget();
+  await rateLimit(`search:${clientIp(req)}`, 600, 600, "searches from this address", at("posts:rateLimit"));
   await globalCeiling("searches_per_day", "searches");
   const q = parseSearchQuery(new URL(req.url).searchParams);
-  const at = budget();
   const who = await optionalPublisher(req, at);
   const counted = searchCounting({ ua: req.headers.get("user-agent"), keyed: !!who, query: q });
   const r = await search(q, { retrievals: counted !== "crawler", at });

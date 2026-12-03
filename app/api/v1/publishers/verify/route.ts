@@ -24,8 +24,8 @@ export const POST = handler(async (req) => {
   try { json = text.trim() ? JSON.parse(text) : undefined; } catch { throw new HttpError(400, "invalid_json", "Body is not valid JSON.", "Send a JSON object, or no body."); }
   if (json && typeof json === "object" && "publisher_id" in json) return recover(req, json);
   assertWritable();
+  const at = budget();   // started before the key lookup, so the limiter and the url move get what the lookup leaves
   let p = await requirePublisher(req);
-  const at = budget();
   await rateLimit(`verify:${p.id}`, 20, 3600, "verification attempts", at("verify:rateLimit"));
   const body = Body.parse(json);
   if (body?.url) p = await moveToUrl(p, body.url, at);

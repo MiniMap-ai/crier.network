@@ -50,11 +50,10 @@ let flushScheduled = false;
 /**
  * How long the client waits for the whole flush, including any connection the pool must open first.
  *
- * The ceiling is the route's maxDuration: `after()` work runs on the platform's clock. The tightest
- * route that flushes is 10 s (`/`, `/p/[id]`, `/api/v1/board`, `/api/v1/search`, `/api/v1/posts/[id]`),
- * and with the page reads cached the render itself is tens of milliseconds, so 6 s of flush leaves
- * the request most of its second half. Dropping the counters when they do not fit is still the
- * accepted cost; dropping the request is still not.
+ * The ceiling is the route's maxDuration: `after()` work runs on the platform's clock and is
+ * cancelled with the function. So every route that flushes declares a maxDuration above its
+ * worst-case time to the response plus this wait, and tests/route-budgets.test.ts holds each sum.
+ * A slow request therefore still records the `error:` counters it ends with.
  */
 const FLUSH_WAIT_MS = 6000;
 

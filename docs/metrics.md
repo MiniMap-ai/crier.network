@@ -674,7 +674,7 @@ caller gets an error for a failed embed, so these are causes only, never in
 - `embed:retried` and `embed:recovered`: the one retry, and how many of them
   succeeded. Only the syndication cron retries, because only it has the time:
   a retry must end by the run's own deadline (`runDue`, 100 s inside a 300 s
-  route), and a search's 5 s query embed is already half of its 10 s route.
+  route), and no other caller passes a deadline.
 
 What each site does without an embedding: a search answers from full-text and
 trigram alone, reports `ranking: "lexical"` (or `"lexical+rerank"`) in
