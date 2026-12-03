@@ -9,7 +9,7 @@ process.env.CRIER_DB_RESET_AFTER_TIMEOUTS = "3";
 // between, so the two shapes the guard has to tell apart are both reachable here.
 process.env.CRIER_DB_RESET_AFTER_MS = "100";
 
-const { DB_SIDE_TIMEOUT_MS, DB_TIMEOUT_MS, DbTimeoutError, __resetDbHealth, budget, isDbFailure, onOwnClient, retryIfConnectionLost, withTimeout, withTimeoutOr } = await import("../lib/db-timeout.ts");
+const { DB_SIDE_TIMEOUT_MS, DB_TIMEOUT_MS, DbTimeoutError, ROUND_TRIP_FLOOR_MS, __resetDbHealth, budget, isDbFailure, onOwnClient, retryIfConnectionLost, share, startable, withTimeout, withTimeoutOr } = await import("../lib/db-timeout.ts");
 
 type FakeQuery<T> = PromiseLike<T> & {
   execute: () => void;
@@ -330,4 +330,27 @@ test("the related read beside a post is dropped when the database fails it; the 
   assert.deepEqual(await fetchPost(post(), fakeQuery(), fakeQuery<string[]>({ value: ["r1"], delayMs: 150 }), 300), { id: "8Hq2mZk3", replies: ["r1"], related: [] }, "replies are read before related, so a related timeout does not cost them");
   assert.equal(dropped.length, 3);
   __resetDbHealth();
+});
+
+test("a capped limiter that times out leaves the post read the rest of the budget, not the 100 ms floor", async () => {
+  __resetDbHealth();
+  const at = budget(400);
+  const limiter = share(at, { capMs: 100 })("rateLimit");
+  assert.equal(limiter.ms, 100);
+  await assert.rejects(withTimeout(fakeQuery(), limiter), DbTimeoutError);
+  const post = at("getPostRow");
+  assert.ok(post.ms >= 250, `the post read got ${post.ms} ms`);
+  assert.deepEqual(await withTimeout(fakeQuery({ value: { id: "8Hq2mZk3" }, delayMs: 150 }), post), { id: "8Hq2mZk3" });
+  __resetDbHealth();
+});
+
+test("a share holds back its reserve and stops at the deadline; with nothing left it is not startable", () => {
+  const at = budget(1000);
+  assert.ok(share(at, { reserveMs: 400 })("leg").ms <= 600);
+  assert.ok(share(at, { capMs: 300, reserveMs: 400 })("leg").ms <= 300);
+  assert.ok(share(at, { capMs: 5000 })("leg").ms <= 1000, "a cap never extends the deadline");
+  const spent = share(budget(0), {})("leg");
+  assert.ok(!startable(spent), `a spent share of ${spent.ms} ms is under the ${ROUND_TRIP_FLOOR_MS} ms floor`);
+  assert.ok(!startable(share(at, { reserveMs: 900 })("leg")), "what is left above the reserve is under the floor");
+  assert.ok(startable({ ms: ROUND_TRIP_FLOOR_MS }));
 });

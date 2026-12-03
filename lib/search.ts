@@ -1,15 +1,19 @@
 import { z } from "zod";
-import { budget, sql, toVectorLiteral, withTimeout } from "./db";
+import { DbTimeoutError, budget, isDbFailure, share, sql, startable, toVectorLiteral, withTimeout } from "./db";
 import type { Budget } from "./db";
 import { embedQuery, rerank } from "./cohere";
 import { HttpError, boardNote, boardStats, cursorOf, encodeCursor } from "./http";
 import { isKeysetCursor, isOffsetCursor } from "./cursor";
 import { DATE_TIME_HINT, DATE_TIME_MESSAGE, isSearchDateTime } from "./dates";
+import { env } from "./env";
 import { POST_ID_RE } from "./ids";
 import { NO_SORT } from "./live-sql";
 import { KINDS, POST_COLUMNS, PostRow, PublicPost, publicPost } from "./posts";
 import { hasBudget } from "./limits";
-import { track } from "./metrics";
+import { noteDbTimeout, track } from "./metrics";
+import { SEARCH_DB_MS, isPartial, runHybrid } from "./search-legs";
+import type { Leg, Unfetched } from "./search-legs";
+export { completenessMeta, isPartial } from "./search-legs";
 
 /**
  * One query grammar for /search, /feed.xml, subscriptions and the MCP search tool.
@@ -99,31 +103,58 @@ function buildWhere(q: SearchQuery, opts: { alias?: string } = {}): Built {
  * `embed_failed` is true when a text query's embedding failed and the results come from the
  * full-text and trigram arms alone. The caller says so in its note and passes it to track.searchRequest,
  * so an empty lexical answer is not recorded as unmet demand.
+ *
+ * `degraded` names the legs the answer was made without: the database's losses, and `semantic` for
+ * a failed embedding too. `unfetched` is non-empty only when hydrate was lost: the page's posts in
+ * rank order, matched but not read, while `posts` is empty. Only a caller that passed `allowPartial`
+ * can get one, and it must say the answer is partial (docs/scenarios.md, scenario 21).
  */
-export type SearchResult = { posts: PublicPost[]; next_cursor: string | null; mode: "keyset" | "hybrid"; reranked: boolean; sort: "relevance" | "newest" | "soonest"; embed_failed: boolean };
+export type SearchResult = {
+  posts: PublicPost[]; next_cursor: string | null; mode: "keyset" | "hybrid"; reranked: boolean; sort: "relevance" | "newest" | "soonest"; embed_failed: boolean;
+  degraded: Leg[]; unfetched: Unfetched[];
+};
 
-/** What a caller tells the agent when `embed_failed` is set. */
+/** What a caller tells the agent when the semantic leg is missing. */
 export const LEXICAL_ONLY_NOTE =
   "Semantic matching was unavailable for this search, so these results matched your words only. Retrying shortly may find posts that say the same thing in other words.";
 
-/** A search response's note: LEXICAL_ONLY_NOTE first when the embed failed, then the board's own note. */
+const SEMANTIC_ONLY_NOTE =
+  "Word matching was unavailable for this search, so these results matched by meaning only. Retrying shortly may find posts that use your exact words.";
+
+const partialNote = (n: number) =>
+  `This answer is partial: Crier matched ${n} post(s) but could not read them from its database in time, so data is empty and meta.unfetched lists them in rank order. ` +
+  "It is not an empty result. Retry the search shortly for the full posts, or read each one at its url.";
+
+/** The notes a search's own result calls for, before the board's. */
+function resultNotes(r: SearchResult): string[] {
+  const notes: string[] = [];
+  if (isPartial(r)) notes.push(partialNote(r.unfetched.length));
+  if (r.degraded.includes("semantic")) notes.push(LEXICAL_ONLY_NOTE);
+  else if (r.degraded.includes("full_text")) notes.push(SEMANTIC_ONLY_NOTE);
+  return notes;
+}
+
+/** A search response's note: what the result itself calls for first, then the board's own note. */
 export function searchNote(r: SearchResult, boardNote: string | undefined): string | undefined {
-  return [r.embed_failed ? LEXICAL_ONLY_NOTE : undefined, boardNote].filter(Boolean).join(" ") || undefined;
+  return [...resultNotes(r), boardNote].filter(Boolean).join(" ") || undefined;
 }
 
 /**
- * The `meta.note` a REST search route hands to ok(). Undefined unless the embed failed, so that ok()
- * composes the board note itself and a response reads boardStats once, not twice.
+ * The `meta.note` a REST search route hands to ok(). Undefined unless the result calls for a note,
+ * so that ok() composes the board note itself and a response reads boardStats once, not twice.
  */
 export async function restSearchNote(r: SearchResult): Promise<string | undefined> {
-  return r.embed_failed ? searchNote(r, boardNote(await boardStats(), r.posts.length)) : undefined;
+  return resultNotes(r).length ? searchNote(r, boardNote(await boardStats(), r.posts.length)) : undefined;
 }
 
 /** The ranking a response reports: how the results were ordered, in words. */
 export function rankingOf(r: SearchResult): string {
   if (r.mode !== "hybrid") return r.sort;
-  return (r.embed_failed ? "lexical" : "hybrid") + (r.reranked ? "+rerank" : "");
+  const arms = r.degraded.includes("semantic") ? "lexical" : r.degraded.includes("full_text") ? "semantic" : "hybrid";
+  return arms + (r.reranked ? "+rerank" : "");
 }
+
+const notStarted = (label: string) => new DbTimeoutError(0, `${label}, not started`);
 
 const POOL = 100;   // max candidates considered for a text query
 const RERANK_POOL = 40;
@@ -136,13 +167,18 @@ const RERANK_MIN_SCORE = Number(process.env.CRIER_RERANK_MIN_SCORE || 0.05);
  * "Per-post counts"), and every caller says which it is: a page render or a crawler does not, a
  * listing or a search does. Nothing else is counted here: the caller counts the request itself through
  * `track.searchRequest`.
+ *
+ * A text search answers without a candidate leg the database is slow on or fails (lib/search-legs.ts).
+ * With `allowPartial` it answers without hydrate too, with `unfetched` in place of `posts`. Otherwise
+ * a lost hydrate, or a keyset read, throws the database's error, or a DbTimeoutError when there was
+ * no time left to start it.
  */
-export async function search(q: SearchQuery, opts: { retrievals: boolean; at?: Budget }): Promise<SearchResult> {
+export async function search(q: SearchQuery, opts: { retrievals: boolean; at?: Budget; allowPartial?: boolean }): Promise<SearchResult> {
   const limit = q.limit ?? 20;
   const s = sql();
   // Shared across every statement below, so a hybrid search is bounded once rather than per query.
   // A caller with its own budget (a page that reads something else first) passes it in.
-  const at = opts.at ?? budget();
+  const at = opts.at ?? budget(SEARCH_DB_MS);
   const b = buildWhere(q);
   const distSel = b.distanceExpr ? `, ${b.distanceExpr} as distance_km` : ", null::float as distance_km";
 
@@ -152,6 +188,8 @@ export async function search(q: SearchQuery, opts: { retrievals: boolean; at?: B
   let reranked = false;
   let sortUsed: SearchResult["sort"] = "relevance";
   let embedFailed = false;
+  let lost: Leg[] = [];
+  let unfetched: SearchResult["unfetched"] = [];
 
   if (!q.q) {
     // Keyset pagination over a stable order.
@@ -169,12 +207,14 @@ export async function search(q: SearchQuery, opts: { retrievals: boolean; at?: B
     }
     params.push(limit + 1);
     const order = sort === "soonest" ? `${orderKey} asc, p.id asc` : `${orderKey} desc, p.id desc`;
+    const w = at("search:keyset");
+    if (!startable(w)) throw notStarted(w.label);
     rows = await withTimeout(s.unsafe<PostRow[]>(
       `select ${POST_COLUMNS}${distSel}, ${orderKey} as order_key
          from posts p join publishers u on u.id = p.publisher_id
         where ${where}
         order by ${order}
-        limit $${params.length}`, params as never[]), at("search:keyset"));
+        limit $${params.length}`, params as never[]), w);
     if (rows.length > limit) {
       rows = rows.slice(0, limit);
       const last = rows[rows.length - 1] as PostRow & { order_key: Date };
@@ -185,67 +225,76 @@ export async function search(q: SearchQuery, opts: { retrievals: boolean; at?: B
     const cur = cursorOf(q.cursor, isOffsetCursor);
     const offset = Math.max(0, Math.min(cur?.o ?? 0, POOL));
     const text = q.q;
-    // No retry here: the query embed's own timeout is already half of /api/v1/search's 10 s maxDuration.
-    const { vec, failed } = await embedQuery(text, { site: "search" });
-    embedFailed = failed;
-
-    // Full-text candidates.
-    const ftsParams = [...b.params, text, POOL];
-    const fts = withTimeout(s.unsafe<{ id: string }[]>(
-      `select p.id from posts p join publishers u on u.id = p.publisher_id
-        where ${b.where} and p.tsv @@ websearch_to_tsquery('english', $${ftsParams.length - 1})
-        order by ts_rank_cd(p.tsv, websearch_to_tsquery('english', $${ftsParams.length - 1})) desc, p.created_at desc
-        limit $${ftsParams.length}`, ftsParams as never[]), at("search:fts"));
-    // Semantic candidates. `p.live` is what lets the planner use the partial vector index
-    // (migrations/0013); with include_expired the text arms still reach expired posts, this one does
-    // not — an expired post's vector is in no index, and walking every row for it was the 2.5 s tail.
-    //
-    // The planner will not take that index on its own (lib/live-sql.ts says why), so the statement
-    // runs with sorting ruled out, `set local` inside a transaction of its own because the filters
-    // here are the caller's and go as parameters, which the simple protocol cannot carry. Both
-    // statements are bounded and cancellable inside the transaction; a timeout rolls it back.
-    const vecParams = [...b.params, vec ? toVectorLiteral(vec) : null, VECTOR_CANDIDATE_MAX_DISTANCE, POOL];
-    const sem: Promise<{ id: string }[]> = vec
-      ? s.begin(async (tx) => {
-        await withTimeout(tx.unsafe(NO_SORT), at("search:semantic:set"));
-        return withTimeout(tx.unsafe<{ id: string }[]>(
+    const withFilters = (extra: unknown[]) => [...b.params, ...extra];
+    const h = await runHybrid<PostRow>({
+      embed: () => embedQuery(text, { site: "search" }),
+      fullText: (w) => {
+        const p = withFilters([text, POOL]);
+        return withTimeout(s.unsafe<{ id: string }[]>(
           `select p.id from posts p join publishers u on u.id = p.publisher_id
-            where ${b.where} and p.live and p.embedding is not null and (p.embedding <=> $${vecParams.length - 2}::vector) <= $${vecParams.length - 1}
-            order by p.embedding <=> $${vecParams.length - 2}::vector
-            limit $${vecParams.length}`, vecParams as never[]), at("search:semantic"));
-      }) as Promise<{ id: string }[]>
-      : Promise.resolve([] as { id: string }[]);
-    // Trigram fallback for typos and short names, only when FTS is thin.
-    const [ftsRows, semRows] = await Promise.all([fts, sem]);
-    let trgRows: { id: string }[] = [];
-    if (ftsRows.length < 5) {
-      const trgParams = [...b.params, text, 20];
-      trgRows = await withTimeout(s.unsafe<{ id: string }[]>(
-        `select p.id from posts p join publishers u on u.id = p.publisher_id
-          where ${b.where} and (p.title % $${trgParams.length - 1} or p.place_name % $${trgParams.length - 1})
-          order by greatest(similarity(p.title, $${trgParams.length - 1}), similarity(coalesce(p.place_name,''), $${trgParams.length - 1})) desc
-          limit $${trgParams.length}`, trgParams as never[]), at("search:trigram"));
-    }
-
-    // Reciprocal rank fusion.
-    const K = 60;
-    const score = new Map<string, number>();
-    const lists = [ftsRows, semRows, trgRows];
-    lists.forEach((list, li) => {
-      const weight = li === 2 ? 0.5 : 1;
-      list.forEach((r, i) => score.set(r.id, (score.get(r.id) ?? 0) + weight / (K + i + 1)));
+            where ${b.where} and p.tsv @@ websearch_to_tsquery('english', $${p.length - 1})
+            order by ts_rank_cd(p.tsv, websearch_to_tsquery('english', $${p.length - 1})) desc, p.created_at desc
+            limit $${p.length}`, p as never[]), w);
+      },
+      // `p.live` is what lets the planner use the partial vector index (migrations/0013); with
+      // include_expired the text arms still reach expired posts, this one does not — an expired
+      // post's vector is in no index, and walking every row for it was the 2.5 s tail.
+      //
+      // The planner will not take that index on its own (lib/live-sql.ts says why), so the statement
+      // runs with sorting ruled out, `set local` inside a transaction of its own because the filters
+      // here are the caller's and go as parameters, which the simple protocol cannot carry. Both
+      // statements are bounded and cancellable inside the transaction; a timeout rolls it back.
+      semantic: (vec, w) => {
+        const p = withFilters([toVectorLiteral(vec), VECTOR_CANDIDATE_MAX_DISTANCE, POOL]);
+        const inside = budget(w.ms);
+        const tx = s.begin(async (t) => {
+          await withTimeout(t.unsafe(NO_SORT), inside("search:semantic:set"));
+          return withTimeout(t.unsafe<{ id: string }[]>(
+            `select p.id from posts p join publishers u on u.id = p.publisher_id
+              where ${b.where} and p.live and p.embedding is not null and (p.embedding <=> $${p.length - 2}::vector) <= $${p.length - 1}
+              order by p.embedding <=> $${p.length - 2}::vector
+              limit $${p.length}`, p as never[]), inside("search:semantic"));
+        }) as Promise<{ id: string }[]>;
+        // Bounds BEGIN's wait for a connection. The statements inside end on the same deadline and
+        // report to the pool's health themselves, so `ownClient` keeps this wait from counting twice.
+        return withTimeout(tx, { ...w, label: "search:semantic:begin", ownClient: true });
+      },
+      trigram: (w) => {
+        const p = withFilters([text, 20]);
+        return withTimeout(s.unsafe<{ id: string }[]>(
+          `select p.id from posts p join publishers u on u.id = p.publisher_id
+            where ${b.where} and (p.title % $${p.length - 1} or p.place_name % $${p.length - 1})
+            order by greatest(similarity(p.title, $${p.length - 1}), similarity(coalesce(p.place_name,''), $${p.length - 1})) desc
+            limit $${p.length}`, p as never[]), w);
+      },
+      hydrate: (ids, w) => {
+        const p = withFilters([ids]);
+        return withTimeout(s.unsafe<PostRow[]>(
+          `select ${POST_COLUMNS}${distSel} from posts p join publishers u on u.id = p.publisher_id
+            where ${b.where} and p.id = any($${p.length}::text[])`, p as never[]), w);
+      },
+    }, {
+      at: (label, o) => share(at, o)(label),
+      startable,
+      isDbFailure,
+      onLost: (leg, e) => {
+        track.counter(`search:degraded:${leg}`);
+        if (e === undefined) track.counter("search:leg_skipped");
+        else noteDbTimeout(`search:${leg}`, e);
+      },
+      allowPartial: opts.allowPartial === true,
+      outOfTime: notStarted,
+      pool: POOL,
     });
-    let ids = [...score.entries()].sort((a, b2) => b2[1] - a[1]).map(([id]) => id).slice(0, POOL);
+    embedFailed = h.embedFailed;
+    lost = h.lost;
 
-    if (ids.length === 0) {
+    if (h.rows === null) {
+      unfetched = h.ids.slice(offset, offset + limit).map((id) => ({ id, url: `${env.SITE_URL}/p/${id}` }));
       rows = [];
     } else {
-      const fetchParams = [...b.params, ids];
-      const fetched = await withTimeout(s.unsafe<PostRow[]>(
-        `select ${POST_COLUMNS}${distSel} from posts p join publishers u on u.id = p.publisher_id
-          where ${b.where} and p.id = any($${fetchParams.length}::text[])`, fetchParams as never[]), at("search:hydrate"));
-      const byId = new Map(fetched.map((r) => [r.id, r]));
-      let ordered = ids.map((id) => byId.get(id)).filter((r): r is PostRow => !!r);
+      const byId = new Map(h.rows.map((r) => [r.id, r]));
+      let ordered = h.ids.map((id) => byId.get(id)).filter((r): r is PostRow => !!r);
 
       // Rerank the head of the fused list with Cohere unless disabled.
       if (q.rerank !== "false" && ordered.length > 1 && (await hasBudget("reranks_per_day"))) {
@@ -258,9 +307,7 @@ export async function search(q: SearchQuery, opts: { retrievals: boolean; at?: B
           ordered = rr.filter((x) => x.score >= RERANK_MIN_SCORE).map((x) => { const r = head[x.index]; r.score = x.score; return r; });
         }
       }
-      ids = ordered.map((r) => r.id);
-      const page = ordered.slice(offset, offset + limit);
-      rows = page;
+      rows = ordered.slice(offset, offset + limit);
       if (offset + limit < ordered.length) next_cursor = encodeCursor({ o: offset + limit });
     }
   }
@@ -287,7 +334,8 @@ export async function search(q: SearchQuery, opts: { retrievals: boolean; at?: B
     track.retrievals(ids);
     track.stat("retrievals", ids.length);
   }
-  return { posts, next_cursor, mode, reranked, sort: sortUsed, embed_failed: embedFailed };
+  const degraded = embedFailed && !lost.includes("semantic") ? [...lost, "semantic" as const] : lost;
+  return { posts, next_cursor, mode, reranked, sort: sortUsed, embed_failed: embedFailed, degraded, unfetched };
 }
 
 /** Describe a query in words, for feed titles and subscription summaries. */

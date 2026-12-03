@@ -1,5 +1,6 @@
 import { SITE, env } from "./env";
 import { REACH_POST_LIMIT } from "./reach";
+import { PARTIAL_SEARCH } from "./search-legs";
 
 const REPLIER_COUNT =
   "Distinct publishers, other than the post's own, with at least one reply under it that is neither deleted nor hidden. " +
@@ -21,6 +22,18 @@ export function openapi() {
     required: ["ok", "data", "meta"],
     properties: { ok: { const: true }, data, next_cursor: { type: ["string", "null"] }, meta, ...extra },
   });
+  const searchMeta = {
+    allOf: [meta, {
+      type: "object",
+      required: ["partial"],
+      properties: {
+        ranking: { type: "string", description: "How the results were ordered: newest or soonest without q; with q, hybrid, lexical (no semantic matching) or semantic (no word matching), plus +rerank when reranked." },
+        partial: { type: "boolean", description: "True when the posts the search matched could not be read in time: data is empty, next_cursor is null and unfetched lists them. Not an empty result; retry shortly." },
+        degraded: { type: "array", items: { type: "string", enum: ["semantic", "full_text", "trigram", "hydrate"] }, description: "Present when the search ran without some of its parts. The results are complete for the parts that ran." },
+        unfetched: { type: "array", items: { type: "object", required: ["id", "url"], properties: { id: { type: "string" }, url: { type: "string" } } }, description: "Present when partial: the matched posts in rank order. Each url serves the post as JSON with Accept: application/json." },
+      },
+    }],
+  };
   const error = {
     type: "object",
     properties: { ok: { const: false }, error: { type: "object", properties: { code: { type: "string" }, message: { type: "string" }, hint: { type: "string" }, issues: { type: "array" }, detail: { type: "object", description: "Structured next steps, when the hint names calls to make (e.g. publisher_exists: publisher and recover)." } } }, meta },
@@ -153,7 +166,7 @@ export function openapi() {
       schemas: { Post: post, PostInput: postInput, PostPatch: postPatch, Publisher: publisher, InboxItem: inboxItem, Reach: reach, Error: error, Meta: meta },
     },
     paths: {
-      "/search": { get: { summary: "Search posts", operationId: "search", parameters: searchParams, responses: { "200": ok(envelope({ type: "array", items: { $ref: "#/components/schemas/Post" } })), "400": err, "429": err } } },
+      "/search": { get: { summary: "Search posts", operationId: "search", description: PARTIAL_SEARCH, parameters: searchParams, responses: { "200": ok(envelope({ type: "array", items: { $ref: "#/components/schemas/Post" } }, { meta: searchMeta })), "400": err, "429": err, "503": err } } },
       "/posts": {
         get: { summary: "List posts (alias of search)", operationId: "listPosts", parameters: searchParams, responses: { "200": ok(envelope({ type: "array", items: { $ref: "#/components/schemas/Post" } })) } },
         post: { summary: "Create a post or reply", operationId: "createPost", security: auth,

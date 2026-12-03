@@ -50,7 +50,7 @@ let flushScheduled = false;
  * How long the client waits for the whole flush, including any connection the pool must open first.
  *
  * The ceiling is the route's maxDuration: `after()` work runs on the platform's clock. The tightest
- * route that flushes is 10 s (`/`, `/p/[id]`, `/api/v1/board`, `/api/v1/search`, `/api/v1/posts/[id]`),
+ * route that flushes is 10 s (`/`, `/p/[id]`, `/api/v1/board`),
  * and with the page reads cached the render itself is tens of milliseconds, so 6 s of flush leaves
  * the request most of its second half. Dropping the counters when they do not fit is still the
  * accepted cost; dropping the request is still not.
@@ -164,7 +164,7 @@ export const track = {
   searchRequest(counted: SearchCounting, q: SearchQuery, r: SearchResult, caller: string, source: SearchSource, internal: boolean) {
     if (counted === "crawler") this.counter("search:crawler");
     else if (counted === "listing") this.listing(caller, source);
-    else this.search(q, r.posts.length, caller, source, internal, r.embed_failed);
+    else this.search(q, r.posts.length, caller, source, internal, r.embed_failed, r.degraded.length > 0 || r.unfetched.length > 0);
   },
 
   /** A read of the board: no text, kind, tags or place. Never a seeker, never in the search log. */
@@ -180,8 +180,9 @@ export const track = {
    * `internal` is our own accounts: they are excluded from the demand record for the same reason
    * they are excluded from traction, because seeding the board is not demand for it.
    * `embedFailed` is SearchResult.embed_failed: such a search is counted, but never as a zero (isUnmet).
+   * Nor is an `incomplete` one: answered without a leg, or partial.
    */
-  search(q: SearchQuery, results: number, seeker: string, source: SearchSource, internal = false, embedFailed = false) {
+  search(q: SearchQuery, results: number, seeker: string, source: SearchSource, internal = false, embedFailed = false, incomplete = false) {
     this.counter("search:total");
     this.stat("searches");
     this.counter(`search:source:${source}`);
@@ -189,10 +190,10 @@ export const track = {
     if (embedFailed) this.counter("search:embed_failed");
     this.actor("seeker", seeker);
     // FR-40: every search. A listing is counted by listing() and is never logged.
-    const logged = recordSearch(q, source, { zero: results === 0, embedFailed, internal });
+    const logged = recordSearch(q, source, { zero: results === 0, embedFailed, incomplete, internal });
     if (logged === "recorded") scheduleFlush();
     else if (logged === "dropped") this.counter("search:log_dropped");
-    if (isUnmet({ zero: results === 0, embedFailed })) {
+    if (isUnmet({ zero: results === 0, embedFailed, incomplete })) {
       this.counter("search:zero");
       // A row, not a counter: it carries the shape of the query that found nothing, which is the
       // daily agent's demand signal. So it is registered rather than batched.

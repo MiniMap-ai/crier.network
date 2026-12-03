@@ -289,6 +289,8 @@ writes:
   `error:unhandled_rejection`,
   `embed:failed:<search|subscription|post_create|post_update|backfill>`,
   `embed:retried`, `embed:recovered`, `search:embed_failed`,
+  `search:degraded:<semantic|full_text|trigram|hydrate>`, `search:leg_skipped`
+  (see "Searches answered without a leg" below),
   `post:closed` (a post its publisher closed, through `PATCH /posts/{id}` or
   the MCP `close_post` tool; closing an already closed post is not counted),
   `synd:folded` (instances of one upstream thing merged into one item before
@@ -603,6 +605,31 @@ counted as before, under the first attempt's cause. The second attempt's own
 failure is the log line `primary read retry failed`. Neither key is in
 `/api/v1/metrics`; read them from `daily_counters`.
 
+#### Searches answered without a leg
+
+A text search that loses a leg to the database answers without it
+(docs/scenarios.md, scenario 21), so the loss is a cause, never a served
+error, and none of these keys is in `SERVED_ERROR_KEYS`:
+
+- `search:degraded:<leg>` counts each search that answered without `semantic`,
+  `full_text`, `trigram` or `hydrate`, once per leg lost. A lost `hydrate` is
+  a partial answer (`meta.partial: true`). An embedding failure is not counted
+  here; it is `search:embed_failed`, so the two can be told apart.
+- `search:leg_skipped` counts the losses where the leg was never started,
+  because less than `ROUND_TRIP_FLOOR_MS` of the search's budget was left for
+  it, or the query embedding had not come back before the candidate legs'
+  window closed. A lost leg that was started is counted instead as
+  `error:db_timeout` or `error:db_connect`, with the runtime log line
+  `dropped read db timeout search:<leg>`.
+
+`/api/v1/search` and MCP `search` also let the request through when the
+rate limiter's read fails (`rate_limiter:unavailable`) or the daily ceiling's
+read fails (`error:db_timeout` or `error:db_connect`, log line `dropped read
+… api/v1/search:globalCeiling`). A search that loses every candidate leg still
+answers 503 and counts `error:503`. None of these keys is in `/api/v1/metrics`
+yet; read them from `daily_counters`. A degraded or partial search that
+returned nothing is never a `search:zero`.
+
 `error:unhandled_rejection` counts a promise rejection that nothing in the
 process handled (`lib/process-guard.ts`, installed by `instrumentation.ts`).
 It is a cause, like `error:db_timeout`, not a served error: it is not in
@@ -640,7 +667,8 @@ caller gets an error for a failed embed, so these are causes only, never in
 - `embed:retried` and `embed:recovered`: the one retry, and how many of them
   succeeded. Only the syndication cron retries, because only it has the time:
   a retry must end by the run's own deadline (`runDue`, 100 s inside a 300 s
-  route), and a search's 5 s query embed is already half of its 10 s route.
+  route), and a search waits for its 5 s query embed only while its candidate
+  legs may still start (docs/scenarios.md, scenario 21).
 
 What each site does without an embedding: a search answers from full-text and
 trigram alone, reports `ranking: "lexical"` (or `"lexical+rerank"`) in

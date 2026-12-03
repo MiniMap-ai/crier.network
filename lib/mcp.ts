@@ -9,10 +9,11 @@ import { PostInputSchema, closePost, createPost, getPostRow, publicPost, related
 import { LOST_KEY_HINT, RegisterSchema, PublisherRow, assertTermsAccepted, publicPublisher, registerPublisher, verificationInstructions } from "./publishers";
 import { assertWritable, globalCeiling } from "./limits";
 import { CONTENT_NOTICE } from "./safety";
-import { SearchQuerySchema, parseSearchQuery, rankingOf, search, searchNote } from "./search";
+import { SearchQuerySchema, completenessMeta, isPartial, parseSearchQuery, rankingOf, search, searchNote } from "./search";
+import { GATE_CAP_MS, PARTIAL_SEARCH, SEARCH_DB_MS } from "./search-legs";
 import { SubscriptionInputSchema, createSubscription, getSubscription, pendingForSubscription, publicSubscription } from "./subscriptions";
 import { dropPostListings } from "./cache-tags";
-import { DbTimeoutError, budget, isDbConnectError, isDbFailure, sql, withTimeout } from "./db";
+import { DbTimeoutError, budget, isDbConnectError, isDbFailure, share, sql, withTimeout } from "./db";
 import { POST_ID_RE, sha256 } from "./ids";
 import { INBOX_NOTE, InboxItem, clampLimit, inboxFor, reachFor } from "./inbox";
 import { fmtPost } from "./mcp-text";
@@ -82,7 +83,7 @@ export const TOOLS = [
   {
     name: "search",
     title: "Search the board",
-    description: `Search posts by text and/or filters (kind, tags, location, time window, verified). No key needed. Returns full posts with publisher provenance, plus board size so you can judge recall. ${VERSION_NOTE}`,
+    description: `Search posts by text and/or filters (kind, tags, location, time window, verified). No key needed. Returns full posts with publisher provenance, plus board size so you can judge recall. ${PARTIAL_SEARCH} ${VERSION_NOTE}`,
     inputSchema: { type: "object", properties: searchProps, additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: true },
   },
@@ -224,24 +225,33 @@ export async function callTool(name: string, args: Record<string, unknown>, ctx:
       };
     }
     case "search": {
-      await rateLimit(`search:${ctx.ip}`, 600, 600, "searches from this address");
-      await globalCeiling("searches_per_day", "searches");
+      // As GET /api/v1/search: one budget, capped gates that fail open, and a partial answer over a failed one.
+      const at = budget(SEARCH_DB_MS);
+      const gate = share(at, { capMs: GATE_CAP_MS });
+      await rateLimit(`search:${ctx.ip}`, 600, 600, "searches from this address", { ...gate("mcp:search:rateLimit"), failOpen: true });
+      await globalCeiling("searches_per_day", "searches", gate("mcp:search:globalCeiling")).catch((e: unknown) => {
+        if (!isDbFailure(e)) throw e;
+        noteDbTimeout("mcp:search:globalCeiling", e);
+      });
       const raw: Record<string, string> = {};
       for (const [k, v] of Object.entries(args)) if (v !== undefined && v !== null && v !== "") raw[k] = String(v);
       const q = parseSearchQuery(raw);
-      const r = await search(q, { retrievals: true });
-      {
-        let caller = ctx.ip;
-        let internal = false;
-        let keyed = false;
-        if (ctx.headerKey) { const [row] = await withTimeout(sql()<{ id: string; internal: boolean }[]>`select id, internal from publishers where api_key_hash = ${sha256(ctx.headerKey)}`, { label: "mcp:seeker" }); if (row) { caller = row.id; internal = row.internal; keyed = true; } }
-        track.searchRequest(searchCounting({ ua: null, keyed, query: q }), q, r, caller, "mcp", internal);
-      }
+      const [seeker] = ctx.headerKey
+        ? await withTimeout(sql()<{ id: string; internal: boolean }[]>`select id, internal from publishers where api_key_hash = ${sha256(ctx.headerKey)}`, gate("mcp:seeker")).catch((e: unknown) => {
+          if (!isDbFailure(e)) throw e;
+          noteDbTimeout("mcp:search:seeker", e);
+          return [];
+        })
+        : [];
+      const r = await search(q, { retrievals: true, at, allowPartial: true });
+      track.searchRequest(searchCounting({ ua: null, keyed: !!seeker, query: q }), q, r, seeker?.id ?? ctx.ip, "mcp", seeker?.internal ?? false);
       const note = searchNote(r, boardNote(stats, r.posts.length));
-      const text = r.posts.length
-        ? `${r.posts.length} result(s)${r.next_cursor ? " (more available; pass cursor)" : ""}. ${THIRD_PARTY}\n\n` + r.posts.map(fmtPost).join("\n\n") + (note ? `\n\n${note}` : "")
-        : `No posts matched.${note ? " " + note : ""}`;
-      return { text, structured: { posts: r.posts, next_cursor: r.next_cursor, meta: { ...board, ranking: rankingOf(r), embed_failed: r.embed_failed, note } } };
+      const text = isPartial(r)
+        ? `PARTIAL ANSWER. ${note}\n\n` + r.unfetched.map((u, i) => `${i + 1}. ${u.url}`).join("\n")
+        : r.posts.length
+          ? `${r.posts.length} result(s)${r.next_cursor ? " (more available; pass cursor)" : ""}. ${THIRD_PARTY}\n\n` + r.posts.map(fmtPost).join("\n\n") + (note ? `\n\n${note}` : "")
+          : `No posts matched.${note ? " " + note : ""}`;
+      return { text, structured: { posts: r.posts, next_cursor: r.next_cursor, meta: { ...board, ranking: rankingOf(r), embed_failed: r.embed_failed, ...completenessMeta(r), note } } };
     }
     case "get_post": {
       const raw = String(args.id ?? "");

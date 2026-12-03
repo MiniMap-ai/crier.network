@@ -27,10 +27,13 @@ export function assertWritable() {
   }
 }
 
-/** Count against a global daily ceiling. Throws 503 with Retry-After semantics when exceeded. */
-export async function globalCeiling(name: keyof typeof CEILINGS, what: string) {
+/**
+ * Count against a global daily ceiling. Throws 503 with Retry-After semantics when exceeded. The
+ * wait defaults to DB_TIMEOUT_MS; a route that shares one budget across its reads passes its share.
+ */
+export async function globalCeiling(name: keyof typeof CEILINGS, what: string, wait: { ms?: number; label?: string } = {}) {
   const limit = CEILINGS[name];
-  const [row] = await withTimeout(sql()<{ remaining: number }[]>`select rate_limit_hit(${"global:" + name}, ${limit}, 86400) as remaining`, { label: "globalCeiling" });
+  const [row] = await withTimeout(sql()<{ remaining: number }[]>`select rate_limit_hit(${"global:" + name}, ${limit}, 86400) as remaining`, { label: "globalCeiling", ...wait });
   assertUnderCeiling(row?.remaining, what);
 }
 

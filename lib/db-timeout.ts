@@ -207,6 +207,32 @@ export function budget(totalMs: number = DB_TIMEOUT_MS): Budget {
 }
 
 /**
+ * The least wait worth starting a read with: one round trip on a pooled connection and the time a
+ * small indexed statement takes, with room for its slow calls. A read given less, on a database slow
+ * enough to have spent the rest of the budget, will time out; skip it instead. The evidence for the
+ * number is in docs/scenarios.md, scenario 21.
+ */
+export const ROUND_TRIP_FLOOR_MS = 250;
+
+/**
+ * Part of `at` for one read: never more than `capMs`, and never the last `reserveMs` of it, which a
+ * later read the request cannot do without is owed. A share still ends by `at`'s deadline. With
+ * nothing left for it, its `ms` is the 100 ms floor, which `startable` refuses.
+ */
+export function share(at: Budget, opts: { capMs?: number; reserveMs?: number }): Budget {
+  return (label) => {
+    const w = at(label);
+    const ms = Math.min(opts.capMs ?? w.ms, w.ms - (opts.reserveMs ?? 0));
+    return { ...w, ms: Math.max(MIN_BUDGET_MS, ms) };
+  };
+}
+
+/** Is a wait long enough to start a read with? */
+export function startable(w: { ms: number }): boolean {
+  return w.ms >= ROUND_TRIP_FLOOR_MS;
+}
+
+/**
  * Run a read once more if it died with its connection rather than its budget: a class-08 or
  * postgres.js connection code means the socket went away, and the next `sql()` hands out a live
  * one. A timeout is not retried; the budget is spent. Reads only: a write whose connection was lost

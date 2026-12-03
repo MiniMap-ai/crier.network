@@ -1,6 +1,6 @@
 import { HttpError, clientIp, corsPreflight, fail, handler, ok, rateLimit, readJson } from "@/lib/http";
 import { PostPatchSchema, closePost, deletePost, getPostRow, publicPost, relatedPosts, repliesFor, updatePost } from "@/lib/posts";
-import { budget, isDbFailure } from "@/lib/db";
+import { budget, isDbFailure, share } from "@/lib/db";
 import { noteDbTimeout, track } from "@/lib/metrics";
 import { requirePublisher } from "@/lib/publishers";
 import { POST_ID_RE } from "@/lib/ids";
@@ -9,7 +9,12 @@ import { POST_READS } from "@/lib/request-limits";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-export const maxDuration = 10;
+// The reads' budget, the board counts and the metrics flush after them, on one clock: held by
+// tests/api-budgets.test.ts.
+export const maxDuration = 20;
+
+/** The most of the read budget the rate limiter may spend before the read goes ahead unchecked. */
+const LIMITER_CAP_MS = 1500;
 
 export const OPTIONS = () => corsPreflight();
 
@@ -20,7 +25,8 @@ export const GET = handler(async (req, ctx: Ctx) => {
   const id = raw.replace(/\.json$/, "");
   if (!POST_ID_RE.test(id)) return fail(404, "not_found", "No such post.", { hint: "Post ids are 8 characters, e.g. /api/v1/posts/8Hq2mZk3." });
   const at = budget();   // the limiter, the post, its related posts and its replies share one budget
-  await rateLimit(`read:${clientIp(req)}`, POST_READS.limit, POST_READS.windowSeconds, "post reads from this address", { ...at("api/v1/posts/[id]:rateLimit"), failOpen: true });
+  const limiter = share(at, { capMs: LIMITER_CAP_MS });
+  await rateLimit(`read:${clientIp(req)}`, POST_READS.limit, POST_READS.windowSeconds, "post reads from this address", { ...limiter("api/v1/posts/[id]:rateLimit"), failOpen: true });
   const row = await getPostRow(id, undefined, at);
   if (!row || row.deleted_at) return fail(404, "not_found", "No such post.", { hint: "It may have been removed by its publisher." });
   if (row.hidden_at) return fail(404, "hidden", "This post is hidden pending review.", { hint: "It was reported by several parties or removed by a moderator. If you published it and believe this is wrong, email abuse@crier.network." });

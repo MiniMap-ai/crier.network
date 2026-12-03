@@ -30,11 +30,14 @@ export type ShapeCount = SearchShape & { n: number; zero: number; embed_failed: 
 /**
  * Did this search find nothing, as demand evidence? A text search whose query embedding failed ran
  * on its lexical arms alone, so an empty answer there says nothing about what was posted: it is not
- * unmet demand. `search:zero`, `unmet_queries` and `search_log.zero` all follow this.
+ * unmet demand. Nor does an `incomplete` one's: answered without a leg the database lost, or partial
+ * (lib/search-legs.ts). `search:zero`, `unmet_queries` and `search_log.zero` all follow this.
  */
-export function isUnmet(o: { zero: boolean; embedFailed?: boolean }): boolean {
-  return o.zero && !o.embedFailed;
+export function isUnmet(o: Outcome): boolean {
+  return o.zero && !o.embedFailed && !o.incomplete;
 }
+
+type Outcome = { zero: boolean; embedFailed?: boolean; incomplete?: boolean };
 
 /** The fields of a parsed SearchQuery this module reads. Structural, so `lib/search` need not be imported. */
 type QueryFields = { q?: string; kind?: string; tags?: string; near?: string; radius_km?: number };
@@ -90,7 +93,7 @@ export function shapeKey(s: SearchShape): string {
  * Fold one search into a pending map. Returns false when the map is full and this shape is new,
  * which is the caller's cue to count the drop.
  */
-export function addSearch(into: Map<string, ShapeCount>, shape: SearchShape, outcome: { zero: boolean; embedFailed?: boolean }, limit = MAX_PENDING_SHAPES): boolean {
+export function addSearch(into: Map<string, ShapeCount>, shape: SearchShape, outcome: Outcome, limit = MAX_PENDING_SHAPES): boolean {
   const k = shapeKey(shape);
   let cur = into.get(k);
   if (!cur) {
@@ -121,7 +124,7 @@ export type RecordOutcome =
   | "dropped";
 
 /** Buffer one search for the next flush. Takes no seeker, by construction (BR-17). */
-export function recordSearch(q: QueryFields, source: SearchSource, opts: { zero: boolean; embedFailed?: boolean; internal?: boolean }): RecordOutcome {
+export function recordSearch(q: QueryFields, source: SearchSource, opts: Outcome & { internal?: boolean }): RecordOutcome {
   if (opts.internal) return "skipped";
   return addSearch(pending, searchShape(q, source), opts) ? "recorded" : "dropped";
 }
