@@ -139,15 +139,13 @@ export function hasPendingCounts(counts: PendingCounts): boolean {
 export type Tx = (strings: TemplateStringsArray, ...args: unknown[]) => unknown;
 
 /**
- * The batched views and retrievals as one statement, returned unsent so the flush's withTimeout can
- * queue it and cancel it; nothing pending is a settled promise and no statement. The caller awaits
- * it, and counts and logs a failure. Never in the statement that writes the daily counters: an update
- * of `posts` can run long, and every counter row locked before it would wait with it
- * (docs/metrics.md, "Lock order").
+ * The batched views and retrievals as one upsert into `post_counts`, returned unsent so the flush's
+ * withTimeout can queue it and cancel it; nothing pending is a settled promise and no statement. The
+ * caller awaits it, and counts and logs a failure. Never in the statement that writes the daily
+ * counters (docs/metrics.md, "Lock order").
  *
- * `for update skip locked` keeps the rule that a counter never waits on a row lock: a page view
- * must not queue behind a syndication update. A row skipped because it is locked loses that one
- * batch's bump.
+ * Rows are written in id order, so two flushes that share posts queue rather than deadlock. An id
+ * whose post is gone is dropped rather than failing the batch on the foreign key.
  */
 export function applyCounts(tx: Tx, counts: PendingCounts): unknown {
   if (!hasPendingCounts(counts)) return Promise.resolve();
@@ -158,11 +156,12 @@ export function applyCounts(tx: Tx, counts: PendingCounts): unknown {
     if (cur) cur.retrievals += n; else byId.set(id, { views: 0, retrievals: n });
   }
   const ids = [...byId.keys()].sort();
-  const idList = arrayLiteral(ids);
-  return tx`update posts p set views = p.views + c.v, retrievals = p.retrievals + c.r
-             from unnest(${idList}::text[], ${arrayLiteral(ids.map((id) => byId.get(id)!.views))}::bigint[], ${arrayLiteral(ids.map((id) => byId.get(id)!.retrievals))}::bigint[]) as c(id, v, r)
-            where p.id = c.id
-              and p.id in (select id from posts where id = any(${idList}::text[]) for update skip locked)`;
+  return tx`insert into post_counts as pc (post_id, views, retrievals)
+            select c.id, c.v, c.r
+              from unnest(${arrayLiteral(ids)}::text[], ${arrayLiteral(ids.map((id) => byId.get(id)!.views))}::bigint[], ${arrayLiteral(ids.map((id) => byId.get(id)!.retrievals))}::bigint[]) as c(id, v, r)
+             where exists (select 1 from posts p where p.id = c.id)
+             order by c.id
+            on conflict (post_id) do update set views = pc.views + excluded.views, retrievals = pc.retrievals + excluded.retrievals`;
 }
 
 /**

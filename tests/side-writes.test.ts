@@ -114,13 +114,13 @@ test("the flush applies views and retrievals in one statement, one row per post"
   await applyCounts(t.tx, drainCounts());
   assert.equal(t.statements.length, 1, "one statement, not one per post or per column");
 
-  const [update] = t.statements;
-  assert.match(update.sql, /update posts p set views = p\.views \+ c\.v, retrievals = p\.retrievals \+ c\.r/);
-  assert.match(update.sql, /for update skip locked/, "a view bump still never waits on a row lock");
-  assert.equal(update.args[0], '{"aaaaaaaa","bbbbbbbb","cccccccc"}', "ids go in as one array literal, sorted");
-  assert.equal(update.args[1], "{2,1,0}", "views alongside, in the same order");
-  assert.equal(update.args[2], "{1,0,1}", "and retrievals");
-  assert.equal(update.args[3], update.args[0], "the lock subquery takes the same ids");
+  const [upsert] = t.statements;
+  assert.match(upsert.sql, /insert into post_counts/);
+  assert.match(upsert.sql, /views = pc\.views \+ excluded\.views, retrievals = pc\.retrievals \+ excluded\.retrievals/);
+  assert.match(upsert.sql, /order by c\.id/, "rows are written in id order");
+  assert.equal(upsert.args[0], '{"aaaaaaaa","bbbbbbbb","cccccccc"}', "ids go in as one array literal, sorted");
+  assert.equal(upsert.args[1], "{2,1,0}", "views alongside, in the same order");
+  assert.equal(upsert.args[2], "{1,0,1}", "and retrievals");
   assert.equal(drainSideWritesLost(), 0, "nothing was lost");
 });
 
@@ -141,7 +141,7 @@ test("nothing pending issues nothing at all", async () => {
 test("a failed per-post statement is thrown to the flush, which counts and logs the loss once", async () => {
   reset();
   noteView("aaaaaaaa");
-  const t = fakeTx({ failOn: /update posts/ });
+  const t = fakeTx({ failOn: /insert into post_counts/ });
   await assert.rejects(Promise.resolve(applyCounts(t.tx, drainCounts())), /statement timeout/);
   assert.equal(drainSideWritesLost(), 0, "not counted here as well");
   assert.equal(t.statements.length, 1, "exactly one attempt, not a retry that could double-count");

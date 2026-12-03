@@ -54,7 +54,7 @@ headers, rate limits and caching) and counted apart: `listing:total` and
 `search:total`, `search:zero`, `search:text` or `search:source:*`, not in
 `search_log` or `unmet_queries`, and not in `stats_daily.searches`, so not in
 `GET /api/v1/board`'s `last_14_days[].searches`. Its results still add to
-`posts.retrievals` exactly as a search's do ("Per-post counts"). Our own
+`retrievals` exactly as a search's do ("Per-post counts"). Our own
 `internal` accounts count as seekers and readers like any caller; only the
 search log leaves them out. The rule exists
 because a fixed set of pollers asking "what is newest" on a schedule were most
@@ -73,7 +73,7 @@ in none of the metrics built on them (`search:total`, `search:zero`,
 is in `requests_7d` and in the denominator of `error_rate_7d`, and an error
 answered to it is in `errors_7d`. It is not a seeker or a reader, not in
 `listing:*`, `search_log` or `unmet_queries`, does not add to
-`posts.retrievals`, and does not add to `stats_daily.searches`. Crawlers follow
+`retrievals`, and does not add to `stats_daily.searches`. Crawlers follow
 the tag links on post pages and the JSON and RSS links on the home page, and
 without this they were most of the searches.
 
@@ -266,7 +266,7 @@ public promise, so they are not shown on /stats.
 
 ## How it is collected
 
-Two tables, the per-post counters on `posts`, and a handful of registered
+Two tables, the per-post counters in `post_counts`, and a handful of registered
 writes:
 
 - `daily_counters(day, key, n)`: `route:<METHOD> <path>`, `search:total`,
@@ -346,7 +346,7 @@ only ever used as an opaque distinctness token.
 
 ### Per-post counts
 
-`posts.retrievals` and `posts.views` are cumulative from the post's creation
+`post_counts.retrievals` and `post_counts.views` are cumulative from creation
 and never reset. There is no per-day record per post, so neither can answer
 "since when". Publishers read them in the inbox's `reach` section (scenario 18);
 `retrievals` is also on every public post object, and `views` is on no public
@@ -413,9 +413,9 @@ read the database on every request.
 `views` and `retrievals` are buffered per process (`track.view`, `track.retrievals` in
 `lib/metrics.ts`, `lib/side-writes.ts`) and applied by the flush after the
 response, so a count lands a few seconds after the read that caused it. A flush
-that fails or is skipped, a row locked when the flush reaches it, or an id past
-the buffer cap loses those increments (counted in `error:side_write_timeout`,
-below). The counts undercount; they never overcount.
+that fails or is skipped, or an id past the buffer cap, loses those increments
+(counted in `error:side_write_timeout`, below). The counts undercount; they
+never overcount.
 
 ### Side writes
 
@@ -431,20 +431,17 @@ called it. Every one was a page view that was counted nowhere.
 
 Two rules now, both in `lib/side-writes.ts`:
 
-- **Counters go in the flush.** `posts.views` and `posts.retrievals` accumulate
-  per id in the process and are applied by the same `after(flush)` call that
-  writes the daily counters: one statement via `unnest`, sent once the daily
-  counters' statement has answered ("Lock order" below says why). Rows locked
-  by something else are still
-  skipped rather than waited on, and crawlers are still not counted. Nothing is
-  sampled.
+- **Counters go in the flush.** `views` and `retrievals` accumulate per id in
+  the process and are applied by the same `after(flush)` call that writes the
+  daily counters: one upsert into `post_counts`, sent once the daily counters'
+  statement has answered ("Lock order" below). Nothing is sampled.
 - **Everything else is registered.** `sideWrite(label, query)` in `lib/db.ts`
   registers the work with `after()`, applies `CRIER_DB_SIDE_TIMEOUT_MS`, counts
   the loss and warns. Nothing on the request path should use a bare
   `void withTimeoutOr(...)` again.
 
 `error:side_write_timeout` is how many side writes were lost — a timeout, a
-failed flush, a per-post update skipped because the flush had too little of its
+failed flush, a per-post upsert skipped because the flush had too little of its
 budget left, or a bump dropped because the buffer was full. It rides the next successful flush, so it is a floor rather
 than an exact count: if the database is unreachable for an hour, the losses in
 that hour are counted once it is back, and losses in a flush that itself fails
@@ -503,7 +500,7 @@ changes follow:
   `lib/db-timeout.ts`).
 - The flush sends no BEGIN, so nothing can strand a flush transaction.
 - The flush binds no JavaScript arrays: one `jsonb` for the daily tables, array
-  literals sent as text for the per-post update. So a missing serializer cannot
+  literals sent as text for the per-post upsert. So a missing serializer cannot
   fail it.
 
 The library defects are fixed upstream only in postgres.js 4 (CRI-72). `npm run
@@ -533,16 +530,12 @@ holds them short and the order it takes them fixed:
   `daily_actors`, then `bump_stat` per column, then `bump_search` per shape, in
   one call that is its own transaction. Its row locks last as long as the server
   takes to run it, never across a round trip, so a client that stalls or dies
-  cannot keep them. The per-post `views` and `retrievals` update is a second
-  statement, sent once the first has answered. They used to share one
-  transaction, and an update of `posts` that ran to its timeout held every
-  counter row the flush had already upserted; that was the holder in all three
-  lock timeouts of the week CRI-45 was examined (Supabase logs: the waiter on
-  `insert into daily_counters`, the holder cancelled on
-  `update posts ... retrievals`).
-- **Sorted.** Each list is sorted by key, and `metrics_flush` keeps that order,
-  so two flushes that share rows lock them in the same order: one can only
-  queue behind the other, never wait in a cycle.
+  cannot keep them. The per-post upsert into `post_counts` is a second
+  statement, sent once the first has answered, so it never holds a counter row.
+- **Sorted.** Each list is sorted by key, and `metrics_flush` and the per-post
+  upsert keep that order, so two flushes that share rows lock them in the same
+  order: one can only queue behind the other, never wait in a cycle. An edit of
+  a post does not block its counts: `post_counts` is a table of its own.
 - **Bounded on both sides.** The function sets its own `lock_timeout` of
   1.5 s. With no transaction block there is nowhere to put a SET LOCAL, and a
   `statement_timeout` set on a function does not bound the statement that calls
@@ -553,7 +546,7 @@ holds them short and the order it takes them fixed:
 The two statements run in sequence, not side by side. They share no rows, so
 side by side would be faster, but the pool is four connections per instance and
 the requests it serves need them more than a flush needs the time. If the first
-used up the flush's wait, the per-post update is skipped and its counts are
+used up the flush's wait, the per-post upsert is skipped and its counts are
 lost. When the pool must open a connection first (TLS and auth, up to the 10 s
 `connect_timeout`), the client can give up while the server commits, and the
 loss is reported for counts that landed.
@@ -567,7 +560,7 @@ and `metrics flush lost <sqlstate> counters [key=n, …]` (a warning) naming up 
 40 counter keys it took with it. The `route:` keys among them are the requests
 whose counts were lost. Then comes `metrics flush saved its error counters
 <key=n, …>` (a warning), or `metrics flush could not save its error counters;
-carrying them to the next flush` (an error). A per-post update that failed or
+carrying them to the next flush` (an error). A per-post upsert that failed or
 was skipped logs `side write failed flush:counts <n> views, <n> retrievals;
 <reason>`. A flush that lost anything, in either statement or both, is one
 `error:side_write_timeout`.

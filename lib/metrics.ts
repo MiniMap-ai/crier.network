@@ -63,7 +63,7 @@ const SAVE_LOCK_TIMEOUT_MS = 1000;
 
 /**
  * Two statements, one after the other: the daily counters, then the per-post views and
- * retrievals. Apart, so a slow update of `posts` never holds a counter row (docs/metrics.md, "Lock
+ * retrievals. Apart, so a slow per-post upsert never holds a counter row (docs/metrics.md, "Lock
  * order"). In sequence rather than side by side, because the pool is four connections per instance
  * and the requests it serves need them more than the flush needs the time. Neither opens a
  * transaction, so a lost client cannot leave one open.
@@ -426,7 +426,7 @@ export async function metricsSnapshot() {
       // Connections the pooler refused or dropped before any query ran. Answered 503 by the API and
       // 500 by a page; counted apart from a timeout so the two are not confused for each other.
       db_connects_7d: core.db_connects_7d,
-      // Writes nobody waited for that were lost anyway: a count that never reached `posts.views`,
+      // Writes nobody waited for that were lost anyway: a count that never reached `post_counts`,
       // a `last_polled_at` left stale. Counted on the next successful flush, so it is a floor.
       side_write_timeouts_7d: core.side_write_timeouts_7d,
       // Causes, not served errors; docs/metrics.md, "Embedding failures".
