@@ -13,8 +13,10 @@ import { track } from "./metrics";
 import { indexNow } from "./indexnow";
 import { lastResult, nearestLiveStatement, relatedPostsStatement } from "./live-sql";
 import { mentionsCalendarDate } from "./date-mention";
+import { postExpiry } from "./expiry";
 import { mergeEdit, postEmbeddingText } from "./post-schema";
 import type { Kind, PostEdit, PostInput } from "./post-schema";
+import { bodySha256, writeEdit } from "./post-version";
 
 export { normalizeSourceKey };
 export { KINDS, PostInputSchema, PostPatchSchema } from "./post-schema";
@@ -54,6 +56,7 @@ export type PostRow = {
   created_at: Date;
   updated_at: Date;
   deleted_at: Date | null;
+  revision: number;
   // joined
   distance_km?: number | null;
   score?: number | null;
@@ -87,6 +90,8 @@ export type PublicPost = {
   flags: string[];          // heuristic content flags, e.g. possible_instruction. Never used for ranking.
   created_at: string;
   updated_at: string;
+  revision: number;         // docs/scenarios.md, scenario 20
+  body_sha256: string;      // of `body` as served; lib/post-version.ts
   distance_km?: number;
   relevance?: number;       // reranker score for the query, 0..1, on text searches only
   publisher: PublicPublisher;
@@ -121,6 +126,8 @@ export function publicPost(r: PostRow, opts: { withDistance?: boolean } = {}): P
     flags: r.flags ?? [],
     created_at: r.created_at.toISOString(),
     updated_at: r.updated_at.toISOString(),
+    revision: r.revision,
+    body_sha256: bodySha256(r.body),
     publisher: {
       id: r.publisher_id,
       name: r.pub_name ?? "",
@@ -142,22 +149,11 @@ export const POST_COLUMNS = `
   p.*, u.name as pub_name, u.url as pub_url, u.domain as pub_domain, u.description as pub_description,
   u.domain_verified_at as pub_verified_at, u.created_at as pub_created_at, u.post_count as pub_post_count`;
 
-const DEFAULT_TTL_DAYS = 30;
-const MAX_TTL_DAYS = 365;
-
-function computeExpiry(input: { expires_at?: string; ends_at?: string; starts_at?: string }): Date {
-  const now = Date.now();
-  if (input.expires_at) {
-    const e = new Date(input.expires_at);
-    if (e.getTime() <= now) throw new HttpError(400, "invalid_expiry", "expires_at is in the past.");
-    return new Date(Math.min(e.getTime(), now + MAX_TTL_DAYS * 86400e3));
-  }
-  const end = input.ends_at ? new Date(input.ends_at) : input.starts_at ? new Date(input.starts_at) : null;
-  if (end) {
-    // Keep events around a day after they end so "what did I miss" still works.
-    return new Date(Math.max(end.getTime() + 86400e3, now + 3600e3));
-  }
-  return new Date(now + DEFAULT_TTL_DAYS * 86400e3);
+/** postExpiry (lib/expiry.ts) at the current time; an explicit expires_at in the past is a 400. */
+function computeExpiry(input: { expires_at?: string; ends_at?: string; starts_at?: string }, threadExpiresAt?: Date): Date {
+  const at = postExpiry(input, Date.now(), threadExpiresAt);
+  if (!at) throw new HttpError(400, "invalid_expiry", "expires_at is in the past.");
+  return at;
 }
 
 function validateWindow(input: { starts_at?: string; ends_at?: string }) {
@@ -183,16 +179,18 @@ export async function createPost(publisher: PublisherRow, input: PostInput, opts
     if (existing) return { post: publicPost(existing), created: false, notes };
   }
   let parentId: string | null = null;
+  let threadExpiresAt: Date | undefined;
   if (input.parent_id) {
     const pid = input.parent_id.replace(/^.*\/p\//, "").replace(/\.json$/, "");
     const parent = await getPostRow(pid);
     if (!parent || parent.deleted_at) throw new HttpError(404, "parent_not_found", `No post ${pid} to reply to.`);
     if (parent.parent_id) throw new HttpError(400, "nested_reply", "Replies are one level deep; reply to the thread itself.", `Use parent_id ${parent.parent_id}.`);
     parentId = parent.id;
+    threadExpiresAt = parent.expires_at;
     if (parent.closed_at) notes.push(`The post you replied to was closed by its publisher at ${parent.closed_at.toISOString()}; they may no longer be looking. Your reply was posted.`);
   }
   const id = newPostId();
-  const expires_at = computeExpiry(input);
+  const expires_at = computeExpiry(input, threadExpiresAt);
   if (!parentId && !input.starts_at && !input.ends_at && !input.expires_at && (mentionsCalendarDate(input.title) || mentionsCalendarDate(input.body))) {
     notes.push(`This post names a date in its text but sets no starts_at, ends_at or expires_at. It will be served as live until its expires_at, ${expires_at.toISOString()}, whatever date its text names: ` +
       `if that date comes first the post stays live after it, and if it comes later the post expires before it. ` +
@@ -249,6 +247,8 @@ export async function createPost(publisher: PublisherRow, input: PostInput, opts
  * A change to the embedded text re-embeds it; if Cohere fails, the embedding is cleared rather than
  * left describing the old text, and backfillEmbeddings fills it in. `embedDeadline` and `flags` as
  * in createPost; `wholeWindow` as in mergeEdit, for a relay whose item carries the event's whole schedule.
+ * The PATCH route and the syndication runner both edit through here, and writeEdit raises the
+ * post's revision only when the stored content changes.
  */
 export async function updatePost(publisher: PublisherRow, id: string, patch: PostEdit, opts: { embedDeadline?: number; flags?: string[]; wholeWindow?: boolean } = {}): Promise<PublicPost> {
   const existing = await getPostRow(id);
@@ -263,23 +263,13 @@ export async function updatePost(publisher: PublisherRow, id: string, patch: Pos
   validateWindow({ starts_at: merged.starts_at?.toISOString(), ends_at: merged.ends_at?.toISOString() });
   const expires_at = patch.expires_at || patch.ends_at || patch.starts_at
     ? computeExpiry({ expires_at: patch.expires_at, ends_at: merged.ends_at?.toISOString(), starts_at: merged.starts_at?.toISOString() })
-    : existing.expires_at;
+    : null;
   let vecLiteral: string | null | undefined = undefined;
   if (textChanged) {
     const [vec] = await embedDocuments([postEmbeddingText({ ...merged })], { site: "post_update", deadline: opts.embedDeadline });
     vecLiteral = vec ? toVectorLiteral(vec) : null;
   }
-  await sql()`
-    update posts set
-      kind = ${merged.kind}, title = ${merged.title}, body = ${merged.body}, url = ${merged.url}, tags = ${merged.tags},
-      place_name = ${merged.place_name}, lat = ${merged.lat}, lng = ${merged.lng},
-      starts_at = ${merged.starts_at}, ends_at = ${merged.ends_at}, timezone = ${merged.timezone},
-      expires_at = ${expires_at}, source_url = ${merged.source_url}, source_key = ${normalizeSourceKey(merged.source_url)},
-      syndicated = ${merged.syndicated}, metadata = ${sql().json(merged.metadata as never)},
-      embedding = ${vecLiteral === undefined ? sql()`embedding` : sql()`${vecLiteral}::vector`},
-      flags = ${flags},
-      updated_at = now()
-    where id = ${id}`;
+  await writeEdit(sql(), id, { ...merged, expires_at, source_key: normalizeSourceKey(merged.source_url), flags, embedding: vecLiteral });
   dropPostCache(id);
   return publicPost((await getPostRow(id))!);
 }
