@@ -46,11 +46,11 @@ for (const [file, lines] of addedLines(diff)) {
     if (!isComment(text)) {
       code++; block = null;
       const tail = trailingComment(text);
-      if (tail !== undefined && DATE.test(tail)) problems.push(`${file}:${line}: a date in a comment is history; put it in the commit message and state the rule here`);
+      if (tail !== undefined && DATE.test(tail)) problems.push(`${file}:${line}: a date in a comment is history; put it in the commit message or the PR description and state the rule here`);
       continue;
     }
     comments++;
-    if (DATE.test(text)) problems.push(`${file}:${line}: a date in a comment is history; put it in the commit message and state the rule here`);
+    if (DATE.test(text)) problems.push(`${file}:${line}: a date in a comment is history; put it in the commit message or the PR description and state the rule here`);
     if (block && block.end === line - 1) { block.end = line; block.n++; } else block = { start: line, end: line, n: 1, reported: false };
     if (block.n > LIMITS.blockLines && !block.reported) { block.reported = true; problems.push(`${file}:${block.start}: comment block runs past ${LIMITS.blockLines} lines; keep the rule and the non-obvious why, and cut the rest`); }
   }
