@@ -89,6 +89,19 @@ export function isDbFailure(e: unknown): boolean {
   return e instanceof DbTimeoutError || isDbConnectError(e);
 }
 
+/**
+ * What a log line may carry for an error: a DbTimeoutError's own message (the label and the
+ * duration), else a string `.code` (a postgres.js or Node connection code, or a SQLSTATE), else the
+ * message. Not the message when there is a code: a connection error's message names the database
+ * host and port, and a query error's message can quote the query's input.
+ */
+export function errorForLog(e: unknown): string {
+  if (e instanceof DbTimeoutError) return e.message;
+  const code = (e as { code?: unknown } | null)?.code;
+  if (typeof code === "string") return code;
+  return e instanceof Error ? e.message : String(e);
+}
+
 /** What this module needs from a postgres.js pending query. Plain promises are accepted too. */
 type Pending<T> = PromiseLike<T> & { execute?: () => unknown; cancel?: () => unknown; state?: unknown; active?: boolean };
 

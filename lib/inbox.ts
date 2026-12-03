@@ -102,7 +102,7 @@ export function reachFor(publisher: PublisherRow, at: Budget, where: string): Pr
     isDbFailure,
     noteDbFailure: (e) => noteDbTimeout(where, e),
     count: (key) => track.counter(key),
-    logError: (e) => console.error("dropped read failed", where, e),
+    logError: (e) => console.warn("dropped read failed", where, e),
   });
 }
 

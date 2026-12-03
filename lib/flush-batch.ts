@@ -116,7 +116,7 @@ export async function saveErrorCounters(b: CounterBatch, write: (statement: stri
     console.warn("metrics flush saved its error counters", shown);
     return [];
   } catch (e) {
-    console.error("metrics flush could not save its error counters; carrying them to the next flush", (e as { code?: string }).code ?? "", (e as Error).message, shown);
+    console.warn("metrics flush could not save its error counters; carrying them to the next flush", (e as { code?: string }).code ?? "", shown);
     return counters;
   }
 }

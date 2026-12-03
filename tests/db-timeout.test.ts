@@ -250,6 +250,27 @@ test("a timeout, a query error and a plain error are not connection failures", a
   assert.ok(!isDbConnectError({ code: 8006 }));
 });
 
+// ---------- what a log line may carry for an error ----------
+
+test("a timeout is logged by its own message, which carries the label and the duration", async () => {
+  const { errorForLog } = await import("../lib/db-timeout.ts");
+  assert.equal(errorForLog(new DbTimeoutError(2500, "relatedPosts")), "The database did not answer within 2500 ms (relatedPosts).");
+});
+
+test("an error with a code is logged by the code alone, never the host or the query's input", async () => {
+  const { errorForLog } = await import("../lib/db-timeout.ts");
+  assert.equal(errorForLog(lostConnection("CONNECTION_DESTROYED")), "CONNECTION_DESTROYED");
+  assert.equal(errorForLog(Object.assign(new Error('invalid input syntax for type uuid: "someone@example.com"'), { code: "22P02" })), "22P02");
+});
+
+test("an error without a code is logged by its message, and a non-error as a string", async () => {
+  const { errorForLog } = await import("../lib/db-timeout.ts");
+  assert.equal(errorForLog(new Error("anything")), "anything");
+  assert.equal(errorForLog(Object.assign(new Error("numeric code"), { code: 8006 })), "numeric code");
+  assert.equal(errorForLog("thrown string"), "thrown string");
+  assert.equal(errorForLog(null), "null");
+});
+
 // ---------- what a caller may drop a decorative read over ----------
 
 test("a timeout or a lost connection is the database failing; a query error or a plain error is not", () => {

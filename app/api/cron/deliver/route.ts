@@ -3,6 +3,7 @@ import { env } from "@/lib/env";
 import { deliverWebhooks, housekeeping, matchNewPosts } from "@/lib/subscriptions";
 import { backfillEmbeddings, purgeOldPosts, sweepExpired } from "@/lib/posts";
 import { track } from "@/lib/metrics";
+import { errorForLog } from "@/lib/db";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -18,8 +19,8 @@ export async function GET(req: Request) {
   track.counter("cron:tick");
   await track.flush();   // the tick is the liveness signal; write it before anything that can time out
   // Posts whose time has come leave `live` and the vector index here; no trigger sees the clock.
-  const swept = await sweepExpired().catch((e) => { console.error("sweep", e); return 0; });
-  const backfilled = await backfillEmbeddings(5).catch((e) => { console.error("backfill", e); return 0; });
+  const swept = await sweepExpired().catch((e) => { console.warn("sweep", errorForLog(e)); return 0; });
+  const backfilled = await backfillEmbeddings(5).catch((e) => { console.warn("backfill", errorForLog(e)); return 0; });
   const matched = await matchNewPosts();
   const delivered = await deliverWebhooks();
   let purged = 0;
