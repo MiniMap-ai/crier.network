@@ -34,6 +34,9 @@ export type Keepalive = (task: () => Promise<void>) => void;
 /** How a wait is bounded: lib/db-timeout.ts's `withTimeout`, passed in so this module imports nothing. */
 export type Bound = <T>(query: Pending<T>, opts: { ms: number; label: string }) => Promise<T>;
 
+/** What a log line may carry for an error: lib/db-timeout.ts's `errorForLog`, passed in like `Bound`. */
+export type Describe = (e: unknown) => string;
+
 /**
  * Register a write nobody is waiting for: kept alive, bounded, counted and logged, in one place.
  *
@@ -64,7 +67,7 @@ export function drainSideWritesLost(): number {
   return n;
 }
 
-export function makeSideWrite(deps: { keepalive: Keepalive; bound: Bound; defaultMs: number }): SideWrite {
+export function makeSideWrite(deps: { keepalive: Keepalive; bound: Bound; describe: Describe; defaultMs: number }): SideWrite {
   return (label, run, opts = {}) => {
     const ms = opts.ms ?? deps.defaultMs;
     const queuedAt = Date.now();
@@ -77,7 +80,7 @@ export function makeSideWrite(deps: { keepalive: Keepalive; bound: Bound; defaul
         // the runtime log should mean a request that suffered. The elapsed time is the diagnosis
         // rather than decoration — anything far above `ms` means the work was frozen with its
         // instance rather than slow, which is the failure this module exists to end.
-        console.warn("side write failed", label, `${Date.now() - queuedAt} ms after it was queued;`, (e as Error).message);
+        console.warn("side write failed", label, `${Date.now() - queuedAt} ms after it was queued;`, deps.describe(e));
       }
     });
   };

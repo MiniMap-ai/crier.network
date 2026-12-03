@@ -422,7 +422,7 @@ async function handleOne(msg: JsonRpcRequest, ctx: { headerKey: string | null; i
             track.counter("error:db_timeout");
           }
           else if (isDbConnectError(e)) {
-            console.error("mcp tool", name, "db connect", (e as Error).message);
+            console.error("mcp tool", name, "db connect", (e as { code?: string }).code ?? "");
             text = "Crier could not open a connection to its database. Nothing about your call was wrong; wait about 30 seconds and try again. Reads are safe to retry; for create_post, retry with the same idempotency_key.";
             data = { code: "db_connect", retry_after: 30 };
             track.counter("error:db_connect");

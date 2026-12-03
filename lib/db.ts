@@ -1,7 +1,7 @@
 import postgres from "postgres";
 import { after } from "next/server";
 import { env } from "./env";
-import { DB_SIDE_TIMEOUT_MS, DRAIN_TIMEOUT_S, withTimeout } from "./db-timeout";
+import { DB_SIDE_TIMEOUT_MS, DRAIN_TIMEOUT_S, errorForLog, withTimeout } from "./db-timeout";
 import { disposableClient } from "./fallback-read";
 import type { DisposableClient } from "./fallback-read";
 import { makeSideWrite } from "./side-writes";
@@ -16,7 +16,7 @@ declare global {
 }
 
 // Every wait on this client is bounded; see db-timeout.ts for why postgres.js cannot do it for us.
-export { DB_TIMEOUT_MS, DB_SIDE_TIMEOUT_MS, DbTimeoutError, budget, isDbConnectError, isDbFailure, onOwnClient, withTimeout } from "./db-timeout";
+export { DB_TIMEOUT_MS, DB_SIDE_TIMEOUT_MS, DbTimeoutError, budget, errorForLog, isDbConnectError, isDbFailure, onOwnClient, withTimeout } from "./db-timeout";
 export type { Budget } from "./db-timeout";
 
 /**
@@ -31,6 +31,7 @@ export type { Budget } from "./db-timeout";
 export const sideWrite = makeSideWrite({
   keepalive: (task) => { try { after(task); } catch { void task(); } },
   bound: withTimeout,
+  describe: errorForLog,
   defaultMs: DB_SIDE_TIMEOUT_MS,
 });
 
@@ -49,6 +50,9 @@ export function fallbackSql(): DisposableClient<Sql> {
   return globalThis.__crier_fallback_sql;
 }
 
+// postgres.js prints every Postgres NOTICE with console.log by default, and nothing logs on success.
+const QUIET = () => {};
+
 function connect(max: number) {
   return postgres(env.DATABASE_URL, {
       prepare: false,        // required for transaction-mode pooling
@@ -66,6 +70,7 @@ function connect(max: number) {
       max_lifetime: 300,     // retire pooled connections sooner so a bad one has less time to do harm
       ssl: env.DATABASE_URL.includes("localhost") || env.DATABASE_URL.includes("host=/") ? undefined : "require",
       transform: { undefined: null },
+      onnotice: QUIET,
     });
 }
 
@@ -97,6 +102,7 @@ export function errorCounterSql() {
     connect_timeout: 10,
     max_lifetime: 300,
     ssl: env.DATABASE_URL.includes("localhost") || env.DATABASE_URL.includes("host=/") ? undefined : "require",
+    onnotice: QUIET,
   });
   return globalThis.__crier_error_counter_sql;
 }

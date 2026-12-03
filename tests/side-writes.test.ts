@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 // first so the case that waits out a side write's budget runs in milliseconds.
 process.env.CRIER_DB_SIDE_TIMEOUT_MS = "60";
 
-const { DB_SIDE_TIMEOUT_MS, withTimeout } = await import("../lib/db-timeout.ts");
+const { DB_SIDE_TIMEOUT_MS, errorForLog, withTimeout } = await import("../lib/db-timeout.ts");
 const {
   MAX_PENDING_POSTS,
   applyCounts, arrayLiteral, drainCounts, drainSideWritesLost, makeSideWrite, noteRetrievals, noteView,
@@ -13,13 +13,13 @@ const {
 type Tx = Parameters<typeof applyCounts>[0];
 
 /**
- * The two things lib/side-writes.ts has handed to it, wired as lib/db.ts wires them — except for
+ * The three things lib/side-writes.ts has handed to it, wired as lib/db.ts wires them — except for
  * the keepalive, which each case supplies so it can see what was registered and when. The bound is
  * the real one: a side write's whole point is that the bound is honoured, so mocking it would test
  * nothing.
  */
 const sideWriteWith = (keepalive: (task: () => Promise<void>) => void) =>
-  makeSideWrite({ keepalive, bound: withTimeout, defaultMs: DB_SIDE_TIMEOUT_MS });
+  makeSideWrite({ keepalive, bound: withTimeout, describe: errorForLog, defaultMs: DB_SIDE_TIMEOUT_MS });
 
 /**
  * `flush()` itself cannot be imported here — lib/metrics.ts pulls in `next/server`, which is not

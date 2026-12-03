@@ -418,8 +418,10 @@ statement timed out, the upsert is skipped. When the pool must first open a
 connection (`connect_timeout`, 10 s), the client can give up while the server
 commits, so a loss can be reported for counts that landed.
 
-A failed flush logs `metrics flush lost <sqlstate> counters [key=n, …]` with
-up to 40 keys; its `route:` keys are the requests whose counts were lost.
+A failed flush warns `metrics flush lost <code> counters [key=n, …]` with up
+to 40 keys, where `<code>` is the SQLSTATE or connection code, or for a
+timeout its label and duration; its `route:` keys are the requests whose
+counts were lost.
 
 ### What these counters cannot see
 

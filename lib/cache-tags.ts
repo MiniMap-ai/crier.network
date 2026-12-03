@@ -33,7 +33,7 @@ function drop(tag: string): void {
     revalidateTag(tag);
   } catch (e) {
     // revalidateTag needs a request scope; outside one (a script, a test) there is nothing to drop.
-    console.error("dropPostCache", tag, (e as Error).message);
+    console.warn("dropPostCache", tag, (e as Error).message);
   }
 }
 

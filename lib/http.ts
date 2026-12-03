@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { DB_SIDE_TIMEOUT_MS, DbTimeoutError, isDbConnectError, isDbFailure, sql, withTimeout } from "./db";
+import { DB_SIDE_TIMEOUT_MS, DbTimeoutError, errorForLog, isDbConnectError, isDbFailure, sql, withTimeout } from "./db";
 import { env, SITE } from "./env";
 import { track } from "./metrics";
 import { boardReader } from "./board-read";
@@ -42,7 +42,7 @@ async function readBoard(): Promise<BoardStats> {
  * Live board counts, cached ~30s per process, so agents can reason about recall. Undefined when the
  * read failed: leave `meta.board` out then, never fill it in. Never rejects.
  */
-export const boardStats = boardReader(readBoard, (e) => console.warn("boardStats", (e as Error).message), 30_000);
+export const boardStats = boardReader(readBoard, (e) => console.warn("boardStats", errorForLog(e)), 30_000);
 
 /** A short, honest note for agents when the corpus is thin. Returns undefined when nothing needs saying. */
 export function boardNote(stats: BoardStats | undefined, resultCount?: number): string | undefined {
@@ -166,7 +166,7 @@ export function handler<Ctx>(fn: (req: Request, ctx: Ctx) => Promise<Response>) 
         // The pooler refused or dropped the connection, so no query of ours ever ran. One request long
         // both times it has been seen (2026-10-09, 2026-10-17), so a 503 the caller can retry — and
         // counted apart from a timeout, so the brief can tell a refused connection from a slow one.
-        console.error("db connect", (e as { code?: string }).code ?? "", (e as Error).message);
+        console.error("db connect", (e as { code?: string }).code ?? "");
         track.counter("error:db_connect");
         track.counter("error:503");
         return failFast(503, "db_unavailable", "Crier could not open a connection to its database.", { hint: DB_CONNECT_HINT, retryAfter: 30 });
@@ -229,7 +229,7 @@ export async function rateLimit(key: string, limit: number, windowSeconds: numbe
     [row] = await withTimeout(sql()<{ remaining: number }[]>`select rate_limit_hit(${key}, ${limit}, ${windowSeconds}) as remaining`, { label: "rateLimit", ...wait, ms: limiterWaitMs(wait.ms, failOpen) });
   } catch (e) {
     if (!failOpen || !isDbFailure(e)) throw e;
-    console.warn("rateLimit unavailable", limitScope(key), e instanceof DbTimeoutError ? e.message : (e as { code?: string }).code ?? "");
+    console.warn("rateLimit unavailable", limitScope(key), errorForLog(e));
     return null;
   }
   const remaining = row?.remaining ?? 0;

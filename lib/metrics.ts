@@ -3,7 +3,7 @@
  * No raw addresses, no per-person history. See docs/metrics.md for definitions.
  */
 import { after } from "next/server";
-import { DbTimeoutError, budget, errorCounterSql, isDbConnectError, sideWrite, sql, withTimeout } from "./db";
+import { DbTimeoutError, budget, errorCounterSql, errorForLog, isDbConnectError, sideWrite, sql, withTimeout } from "./db";
 import type { SearchQuery, SearchResult } from "./search";
 import { drainSearches, foldDemand, isUnmet, normalizeQuery, recordSearch, roundNear } from "./search-log";
 import type { DemandRow, SearchSource } from "./search-log";
@@ -91,8 +91,7 @@ async function flush() {
     } catch (e) {
       failed = true;
       outOfTime = e instanceof DbTimeoutError;
-      console.error("metrics flush", (e as Error).message);
-      console.warn("metrics flush lost", (e as { code?: string }).code ?? "", describeBatch(batch));
+      console.warn("metrics flush lost", errorForLog(e), describeBatch(batch));
       const unsaved = await saveErrorCounters(batch, (statement) => withTimeout(errorCounterSql().unsafe(statement).simple(), { ms: SAVE_ERRORS_MS, label: "metrics:flush:save", ownClient: true }), SAVE_LOCK_TIMEOUT_MS);
       // Not scheduled: a flush that schedules one from inside its own failure can loop.
       for (const [k, n] of unsaved) pendingCounters.set(k, (pendingCounters.get(k) ?? 0) + n);
@@ -108,7 +107,7 @@ async function flush() {
         await withTimeout(applyCounts(sql(), counts) as PromiseLike<unknown>, at("metrics:flush:counts"));
       } catch (e) {
         failed = true;
-        console.warn("side write failed", "flush:counts", what, (e as Error).message);
+        console.warn("side write failed", "flush:counts", what, errorForLog(e));
       }
     }
   }
@@ -229,9 +228,7 @@ export function noteDbTimeout(where: string, e: unknown): void {
     console.warn("dropped read db connect", where, (e as { code?: string }).code ?? "");
     track.counter("error:db_connect");
   } else {
-    // A database error's message can quote the query's input; its code cannot.
-    const code = (e as { code?: unknown } | null)?.code;
-    console.warn("dropped read failed", where, typeof code === "string" ? code : e instanceof Error ? e.message : String(e));
+    console.warn("dropped read failed", where, errorForLog(e));
   }
 }
 
@@ -245,7 +242,7 @@ export function noteDbTimeout(where: string, e: unknown): void {
  */
 export function notePageFailure(where: string, e: unknown): void {
   const cause = e instanceof DbTimeoutError ? "db_timeout" : isDbConnectError(e) ? "db_connect" : null;
-  console.error("page failed", where, cause ?? "unhandled", e instanceof Error ? e.message : String(e));
+  console.error("page failed", where, cause ?? "unhandled", errorForLog(e));
   track.counter("error:5xx");
   if (cause) track.counter(`error:${cause}`);
 }

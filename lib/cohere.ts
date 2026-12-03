@@ -28,12 +28,12 @@ async function call<T>(path: string, body: unknown, timeoutMs = DOCUMENT_TIMEOUT
       signal: ctrl.signal,
     });
     if (!res.ok) {
-      console.error("cohere", path, res.status, (await res.text()).slice(0, 300));
+      console.warn("cohere", path, res.status, (await res.text()).slice(0, 300));
       return { ok: false, failure: { cause: "status", status: res.status } };
     }
     return { ok: true, value: (await res.json()) as T };
   } catch (e) {
-    console.error("cohere", path, (e as Error).message);
+    console.warn("cohere", path, (e as Error).message);
     return { ok: false, failure: classifyThrown(ctrl.signal.aborted, timeoutMs, e) };
   } finally {
     clearTimeout(t);
