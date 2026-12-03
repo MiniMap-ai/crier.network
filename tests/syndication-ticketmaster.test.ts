@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { collapseInstances } from "../lib/syndication/collapse.ts";
-import { composeTitle, isVenueRules, localWhen, ticketmasterItem } from "../lib/syndication/ticketmaster.ts";
+import { composeTitle, describe, isVenueRules, localWhen, ticketmasterItem } from "../lib/syndication/ticketmaster.ts";
 import { MAX_PER_RUN_CAP, runLimit } from "../lib/syndication/types.ts";
 
 /**
@@ -117,6 +117,43 @@ test("timed-entry slots are separate instances that fold on their shared URL", (
   const { items: out, folded } = collapseInstances(items(slot("s1", "2026-11-06T21:45:00Z"), slot("s2", "2026-11-06T22:00:00Z"), slot("s3", "2026-11-06T22:15:00Z")), NOW);
   assert.equal(folded, 2);
   assert.deepEqual(out.map((i) => i.uid), ["universe.com/events/daydream-balloon-museum-tickets-y5hv92"]);
+});
+
+/** The descriptive line Discovery's `description` becomes, under the record's name. */
+const descriptionOf = (name: string, description: string) => describe({ name, description }, name, "", "")[0];
+
+test("TicketWeb's `, \"rdquo\" -> ` in place of an opening quote becomes the quote, as the record's name shows it", () => {
+  assert.equal(
+    descriptionOf("MIKE TUCKER TUCKER ANTELL - FRIENDLY FIRE", "Scullers Jazz Club Presents THE TWO TUCKERS: , \"rdquo\" -> Friendly Fire\" - Boston, MA Friday, December 4 at 7 PM"),
+    "Scullers Jazz Club Presents THE TWO TUCKERS: “Friendly Fire\" - Boston, MA Friday, December 4 at 7 PM",
+  );
+  assert.equal(
+    descriptionOf("Elijah Fox Trio Tour ft Myles Martin and Solo Smith with Garrett Barley", "His piano composition , \"rdquo\" -> East Village\" was sampled by Drake and 21 Savage on , \"rdquo\" -> Major Distribution\" reaching number 3"),
+    "His piano composition “East Village\" was sampled by Drake and 21 Savage on “Major Distribution\" reaching number 3",
+  );
+  assert.equal(descriptionOf("Logan Mize", "back home, \"rdquo\" -> A lot has happened"), "back home “A lot has happened");
+  assert.equal(descriptionOf("Frank Catalano Quintet", ", \"rdquo\" -> FRANK CATALANO IS JOHN COLTRANE"), "“FRANK CATALANO IS JOHN COLTRANE");
+  assert.equal(descriptionOf("Pipeline Talk", "Stage \"a\" -> stage \"b\", then deploy."), "Stage \"a\" -> stage \"b\", then deploy.");
+});
+
+test("a heading the source wrote twice before the description loses its first copy, and nothing else does", () => {
+  const bea = "BEA ARTHUR: THE DOCUMENTARY -  “I've Done Everything Except Porn\"";
+  assert.equal(
+    descriptionOf(bea, "BEA ARTHUR: THE DOCUMENTARYBEA ARTHUR: THE DOCUMENTARY - , \"rdquo\" -> I've Done Everything Except Porn\" Thank you for being a friend to the ultimate comedic icon, Bea Arthur!"),
+    "BEA ARTHUR: THE DOCUMENTARY - “I've Done Everything Except Porn\" Thank you for being a friend to the ultimate comedic icon, Bea Arthur!",
+  );
+  assert.equal(descriptionOf("RANGO 15th Anniversary in 35MM", "RANGO 15th Anniversary in 35MMRANGO 15th Anniversary in 35MM | PG 1h 47m"), "RANGO 15th Anniversary in 35MM | PG 1h 47m");
+  assert.equal(descriptionOf("Duran Duran", "Duran Duran play Rio in full."), "Duran Duran play Rio in full.");
+  assert.equal(descriptionOf("Wanted", "WantedWanted: a musical."), "WantedWanted: a musical.", "a heading under eight characters is not taken for a repeat");
+  assert.equal(descriptionOf("Joe Lovano: Streams of Expression", "Joe Lovano: Streams of Expression. Joe Lovano, saxophone."), "Joe Lovano: Streams of Expression. Joe Lovano, saxophone.");
+  assert.equal(descriptionOf("The Nighthawks", "An evening of standards."), "An evening of standards.");
+});
+
+test("a description is clipped after its repeated heading goes, so the first copy costs none of the 300 characters", () => {
+  const name = "RANGO 15th Anniversary in 35MM";
+  const line = descriptionOf(name, name + name + " " + "word ".repeat(80));
+  assert.ok(line.startsWith(name + " word"), line);
+  assert.ok(line.length <= 301 && line.endsWith("…"), line);
 });
 
 test("a run writes at most the policy cap, whatever the source row says", () => {

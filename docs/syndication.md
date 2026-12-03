@@ -452,6 +452,29 @@ venue. The body's description is the event's `description`, `info` or
 "<attraction> on <local date> at <place>." The "Tickets and details:" line
 appears only when the record has a link.
 
+**The description's text.** The `ticketmaster`, `rss` and `localist` adapters read upstream text
+with `plainText` in `lib/syndication/types.ts`: tags out, `&amp;` decoded, then every reference
+decoded once through `decodeEntities`, the same table the `ical` adapter uses ("What the ical
+adapter reads"), so `&ldquo;`, `&hellip;`, `&mdash;` and numeric references become characters and
+an unknown name stays as written. Then the description gets two repairs for what TicketWeb
+records on Discovery serve, before it is clipped to 300 characters:
+
+- `, "rdquo" -> ` stands where an opening curly quote belongs (`first sang , "rdquo" -> Have
+  Yourself a Merry Little Christmas"`), and becomes `“`. The text is already that way in the
+  record: no code in Crier writes `" -> `, the first such post (2026-09-07) predates the `ical`
+  text cleaning by ten weeks, all 51 posts carrying it by 2026-12-03 were Ticketmaster's, and the
+  same records' names hold the `“` (`hellotones “El Hijo de PueblaYork” Debut…`, whose
+  description read `hellotones , "rdquo" -> El Hijo de PueblaYork"`). Only this exact string is
+  replaced; `"a" -> "b"` in any other text stays (CRI-111).
+- A heading written twice with nothing between, before the description
+  (`RANGO 15th Anniversary in 35MMRANGO 15th Anniversary in 35MM | PG 1h 47m…`), loses its first
+  copy. The heading must be a prefix of the event's name, at least 8 characters, ending in a
+  non-space, so "Duran Duran play Rio" is untouched. The Castro Theatre's records carry it; the
+  adapter prepends nothing to the description.
+
+Neither repair is a write-time refusal: a body holding `" -> ` or a bare `&name;` can be
+legitimate text, and dropping a post is worse than relaying an odd character.
+
 ### One event, two URLs
 
 Localist calendars publish some events twice: a second event record with its
