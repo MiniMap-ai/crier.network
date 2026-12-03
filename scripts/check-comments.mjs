@@ -46,20 +46,20 @@ for (const [file, lines] of addedLines(diff)) {
     if (!isComment(text)) {
       code++; block = null;
       const tail = trailingComment(text);
-      if (tail !== undefined && DATE.test(tail)) problems.push(`${file}:${line}: a date in a comment is history; put it in docs/ or the commit message and state the rule here`);
+      if (tail !== undefined && DATE.test(tail)) problems.push(`${file}:${line}: a date in a comment is history; put it in the commit message or the PR description and state the rule here`);
       continue;
     }
     comments++;
-    if (DATE.test(text)) problems.push(`${file}:${line}: a date in a comment is history; put it in docs/ or the commit message and state the rule here`);
+    if (DATE.test(text)) problems.push(`${file}:${line}: a date in a comment is history; put it in the commit message or the PR description and state the rule here`);
     if (block && block.end === line - 1) { block.end = line; block.n++; } else block = { start: line, end: line, n: 1, reported: false };
-    if (block.n > LIMITS.blockLines && !block.reported) { block.reported = true; problems.push(`${file}:${block.start}: comment block runs past ${LIMITS.blockLines} lines; keep the rule and the non-obvious why, move the rest to docs/`); }
+    if (block.n > LIMITS.blockLines && !block.reported) { block.reported = true; problems.push(`${file}:${block.start}: comment block runs past ${LIMITS.blockLines} lines; keep the rule and the non-obvious why, and cut the rest`); }
   }
-  if (comments >= LIMITS.ratioFloor && comments > LIMITS.ratio * code) problems.push(`${file}: ${comments} comment lines added against ${code} code lines; cut the comments or move them to docs/`);
+  if (comments >= LIMITS.ratioFloor && comments > LIMITS.ratio * code) problems.push(`${file}: ${comments} comment lines added against ${code} code lines; cut the comments`);
 }
 
 if (problems.length) {
   console.error(problems.join("\n"));
-  console.error(`\n${problems.length} problem(s). Comments state a rule or a non-obvious why in a few lines; history and narrative belong in docs/, the commit message or the PR.`);
+  console.error(`\n${problems.length} problem(s). Comments state a rule or a non-obvious why in a few lines; history and narrative belong in the commit message or the PR.`);
   process.exit(1);
 }
 console.log("check-comments: added comments are within limits.");

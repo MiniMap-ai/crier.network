@@ -132,7 +132,7 @@ const VECTOR_CANDIDATE_MAX_DISTANCE = Number(process.env.CRIER_VECTOR_MAX_DISTAN
 const RERANK_MIN_SCORE = Number(process.env.CRIER_RERANK_MIN_SCORE || 0.05);
 
 /**
- * Run a query. `retrievals` adds one to `posts.retrievals` for each post returned (docs/metrics.md,
+ * Run a query. `retrievals` adds one to `post_counts.retrievals` for each post returned (docs/metrics.md,
  * "Per-post counts"), and every caller says which it is: a page render or a crawler does not, a
  * listing or a search does. Nothing else is counted here: the caller counts the request itself through
  * `track.searchRequest`.

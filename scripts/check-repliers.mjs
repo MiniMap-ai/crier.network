@@ -103,7 +103,7 @@ try {
   await sql`update posts set replier_count = 99 where id = ${PARENT}`;
   await sql`update posts set replier_count = 7 where id = ${b1}`;
   await sql.begin((tx) => applyCounts(tx, { views: [[PARENT, 1], [b1, 1]], retrievals: [[PARENT, 2], [b1, 2]] }));
-  const [bumped] = await sql`select views::int as views from posts where id = ${PARENT}`;
+  const [bumped] = await sql`select views::int as views from post_counts where post_id = ${PARENT}`;
   check(bumped.views === 1, `the metrics flush applied its bump (views ${bumped.views})`);
   await expect(99, "a views/retrievals flush on the parent and a reply leaves the parent's planted value");
   check(await repliers(b1) === 7, "and leaves the reply's planted value");

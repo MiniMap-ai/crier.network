@@ -168,6 +168,7 @@ async function load(data, url) {
       await insert(tx, "publishers", plan.publishers);
       await insert(tx, "sources", plan.sources, ["config"]);
       await insert(tx, "posts", plan.posts, ["metadata"]);
+      await insert(tx, "post_counts", plan.post_counts);
       await insert(tx, "source_items", plan.source_items);
       await insert(tx, "subscriptions", plan.subscriptions, ["query"]);
       await insert(tx, "reports", plan.reports);
