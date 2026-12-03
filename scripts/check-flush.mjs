@@ -101,9 +101,19 @@ try {
               values (${POST}, ${PUBLISHER}, 'announcement', 'check-flush post', 'seeded by scripts/check-flush.mjs', now() + interval '1 day')`;
   const daily = await settle(writeBatch(untyped, batch([["chkflush:untyped", 1]])));
   check(!daily.error && String(await counter("chkflush:untyped")) === "1", `the daily statement still lands (${daily.error?.message ?? "ok"})`);
-  const perPost = await settle(applyCounts(untyped, { views: [[POST, 2]], retrievals: [[POST, 3]] }));
-  const [post] = await probe`select views::int, retrievals::int from posts where id = ${POST}`;
-  check(!perPost.error && post.views === 2 && post.retrievals === 3, `so does the per-post update (${perPost.error?.message ?? `${post.views} views, ${post.retrievals} retrievals`})`);
+  const editor = await sql.reserve();
+  try {
+    await editor`begin`;
+    await editor`update posts set title = 'check-flush post, edited' where id = ${POST}`;
+    const first = await settle(withTimeout(applyCounts(untyped, { views: [[POST, 1]], retrievals: [] }), { ms: 1000, label: "check:counts-vs-edit" }));
+    check(!first.error, `a post's first count does not wait for an edit of the post (${first.error?.message ?? "ok"})`);
+  } finally {
+    await editor`rollback`.catch(() => {});
+    editor.release();
+  }
+  const perPost = await settle(applyCounts(untyped, { views: [[POST, 2]], retrievals: [[POST, 3], ["chkgone1", 1]] }));
+  const [post] = await probe`select views::int, retrievals::int from post_counts where post_id = ${POST}`;
+  check(!perPost.error && post?.views === 3 && post?.retrievals === 3, `the per-post upsert adds to the row and skips an id with no post (${perPost.error?.message ?? `${post?.views} views, ${post?.retrievals} retrievals`})`);
   await untyped.end();
 
   console.log("a read that times out while pipelined");

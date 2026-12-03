@@ -28,6 +28,7 @@ export type LoadPlan = {
   publishers: Row[];
   sources: Row[];
   posts: Row[];
+  post_counts: Row[];
   source_items: Row[];
   subscriptions: Row[];
   reports: Row[];
@@ -71,13 +72,14 @@ export function planLoad(data: Dataset, tools: Tools): LoadPlan {
   }));
   const ids = new Set(data.posts.map((p) => String(p.id)));
   let orphaned = 0;
-  const posts = data.posts.map((p): Row => {
+  const posts = data.posts.map(({ retrievals: _, ...p }): Row => {
     const parent = p.parent_id == null ? null : String(p.parent_id);
     if (parent && !ids.has(parent)) orphaned++;
     return { ...p, parent_id: parent && ids.has(parent) ? parent : null, source_key: tools.normalizeSourceKey(p.source_url as string | null) };
   });
   // Parents first, so a reply's foreign key always has its thread to point at.
   posts.sort((a, b) => Number(a.parent_id !== null) - Number(b.parent_id !== null));
+  const post_counts = data.posts.map((p) => ({ post_id: p.id, views: 0, retrievals: p.retrievals ?? 0 }));
   const sourceIds = new Set(sources.map((s) => String(s.id)));
   const relay = new Set(publishers.filter((p) => p.internal).map((p) => String(p.id)));
   const source_items = posts.flatMap((p) => {
@@ -106,7 +108,7 @@ export function planLoad(data: Dataset, tools: Tools): LoadPlan {
     { day, q: "pottery class", kind: null, tags: null, near: null, radius_km: null, source: "mcp", n: 1, zero: 1, embed_failed: 0 },
   ];
   const unmet_queries = [{ day, q: "pottery class", kind: null, tags: null, near: null, radius_km: null, seeker: "dev-seeker", source: "mcp", created_at: now }];
-  return { publishers, sources, posts, source_items, subscriptions, reports, search_log, unmet_queries, keys, orphaned_replies: orphaned };
+  return { publishers, sources, posts, post_counts, source_items, subscriptions, reports, search_log, unmet_queries, keys, orphaned_replies: orphaned };
 }
 
 /** The tables of a dataset read from public GET /api/v1/posts pages: posts with their publisher objects. */
