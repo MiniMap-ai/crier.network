@@ -11,6 +11,7 @@ import { describeBatch, isEmptyBatch, orderBatch, saveErrorCounters, writeBatch 
 import type { ActorCount } from "./flush-batch";
 import { SIDE_WRITE_TIMEOUT_KEY, applyCounts, drainCounts, drainSideWritesLost, hasPendingCounts, noteRetrievals, noteSideWriteLost, noteView } from "./side-writes";
 import { classifyUserAgent } from "./user-agent";
+import { failureRates, totalRequests } from "./failure-rates";
 import type { SearchCounting } from "./user-agent";
 
 export { classifyUserAgent };
@@ -283,7 +284,7 @@ const STOP = new Set("a an the and or of in on at to for with near me my near by
 
 export async function metricsSnapshot() {
   const s = sql();
-  const at = budget();   // the snapshot is nine statements; they share one budget, like a search does
+  const at = budget();   // the snapshot is ten statements; they share one budget, like a search does
   const [core] = await withTimeout(s<Record<string, number>[]>`
     select
       (select count(distinct actor)::int from daily_actors where role = 'publisher' and day >= current_date - 6) as weekly_active_publishers,
@@ -315,7 +316,8 @@ export async function metricsSnapshot() {
       (select count(*)::int from posts p join publishers u on u.id = p.publisher_id where p.deleted_at is null and p.hidden_at is null and p.closed_at is null and p.expires_at > now() and p.parent_id is null and u.internal and not p.syndicated) as active_internal,
       (select coalesce(sum(n), 0)::int from daily_counters where key = 'cron:tick' and day between current_date - 7 and current_date - 1) as cron_ticks_7d,
       (select coalesce(sum(n), 0)::int from daily_counters where key = any(${SERVED_ERROR_KEYS}) and day >= current_date - 6) as errors_7d,
-      (select coalesce(sum(n), 0)::int from daily_counters where key like 'route:%' and day >= current_date - 6) as requests_7d,
+      (select coalesce(sum(n), 0)::int from daily_counters where key like 'route:%' and day >= current_date - 6) as api_requests_7d,
+      (select coalesce(sum(n), 0)::int from daily_counters where key like 'pageview:%' and day >= current_date - 6) as page_renders_7d,
       (select count(*)::int from reports where resolved_at is null) as open_reports,
       (select count(*)::int from posts where hidden_at is not null and deleted_at is null) as hidden_posts,
       (select coalesce(sum(n), 0)::int from daily_counters where key = 'error:db_timeout' and day >= current_date - 6) as db_timeouts_7d,
@@ -358,6 +360,8 @@ export async function metricsSnapshot() {
     select replace(key, 'mcp:outcome:', '') as outcome, sum(n)::int as n from daily_counters where key like 'mcp:outcome:%' and day >= current_date - 6 group by key order by n desc limit 60`, at("metrics:outcomes"));
   const routes = await withTimeout(s<{ route: string; requests: number }[]>`
     select replace(key, 'route:', '') as route, sum(n)::int as requests from daily_counters where key like 'route:%' and day >= current_date - 6 group by key order by requests desc limit 30`, at("metrics:routes"));
+  const errorCounts = await withTimeout(s<{ key: string; n: number }[]>`
+    select key, sum(n)::int as n from daily_counters where key like 'error:%' and day >= current_date - 6 group by key`, at("metrics:errors"));
   const registrationClients = await withTimeout(s<{ client: string; n: number }[]>`
     select coalesce(client, '(not declared)') as client, count(*)::int as n from publishers where not internal and status <> 'deleted' group by client order by n desc limit 15`, at("metrics:registrations"));
 
@@ -395,6 +399,8 @@ export async function metricsSnapshot() {
   const searches7 = core.searches_7d;
   const zeroRate = searches7 > 0 ? core.zero_7d / searches7 : 0;
   const activeTotal = core.active_first_hand + core.active_syndicated + core.active_internal;
+  const requestsBySurface = { api: core.api_requests_7d, pages: core.page_renders_7d, mcp_tool_calls: core.mcp_tool_calls_7d };
+  const requests7 = totalRequests(requestsBySurface);
   const metrics: Record<string, number> = {
     weekly_active_publishers: core.weekly_active_publishers,
     weekly_active_seekers: core.weekly_active_seekers,
@@ -413,13 +419,14 @@ export async function metricsSnapshot() {
     // Self-measured health: cron ticks over the last 7 full days (expected 1440/day), and handler-level 5xx over requests.
     // Edge-level failures (timeouts, blocks) are not visible here; the daily check reads Vercel's logs for those.
     cron_success_rate_7d: Math.min(1, Math.round((core.cron_ticks_7d / (7 * 1440)) * 1000) / 1000),
-    error_rate_7d: core.requests_7d > 0 ? Math.round((core.errors_7d / core.requests_7d) * 10000) / 10000 : 0,
+    error_rate_7d: requests7 > 0 ? Math.round((core.errors_7d / requests7) * 10000) / 10000 : 0,
   };
 
   return {
     generated_at: new Date().toISOString(),
     health: {
-      cron_ticks_7d: core.cron_ticks_7d, expected_cron_ticks_7d: 7 * 1440, errors_7d: core.errors_7d, requests_7d: core.requests_7d,
+      cron_ticks_7d: core.cron_ticks_7d, expected_cron_ticks_7d: 7 * 1440, errors_7d: core.errors_7d, requests_7d: requests7,
+      requests_by_surface_7d: requestsBySurface,
       // Database waits that ran out of budget, and the 503s we served because of them. Requests the
       // platform killed before any handler ran (Vercel 504s) are not here; see the note at the top.
       db_timeouts_7d: core.db_timeouts_7d, errors_503_7d: core.errors_503_7d,
@@ -440,6 +447,7 @@ export async function metricsSnapshot() {
       weekly_active_seekers: metrics.weekly_active_seekers,
     },
     metrics,
+    failures_7d: failureRates(Object.fromEntries(errorCounts.map((r) => [r.key, r.n])), requests7),
     funnel: { registered: core.registered, activated: core.activated, retained: core.retained, prev_week_publishers: core.prev_week_publishers, returning_publishers: core.returning_publishers },
     board: { active_first_hand: core.active_first_hand, active_syndicated: core.active_syndicated, active_internal: core.active_internal, open_reports: core.open_reports, hidden_posts: core.hidden_posts },
     unmet_demand: {
