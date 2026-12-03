@@ -8,6 +8,7 @@
  */
 import { normalizeSourceKey } from "../source-key.ts";
 import { aliasesFor, groupShows, pickLead } from "./aliases.ts";
+import { clipText } from "./feeds.ts";
 import { plainText } from "./types.ts";
 import type { ShowRecord } from "./aliases.ts";
 import type { Item, SourceRow } from "./types.ts";
@@ -55,12 +56,44 @@ export function localWhen(localDate: string, localTime: string): string {
 }
 
 /**
+ * What TicketWeb records on Discovery serve in a description where an opening curly quote belongs:
+ * `sang , "rdquo" -> Have Yourself…"`. The same records' names carry the "“". docs/syndication.md,
+ * "The description's text", has the evidence.
+ */
+const RDQUO_ARTIFACT = /[ \t]?, "rdquo" -> /g;
+
+/** The shortest repeated heading `withoutRepeatedHeading` removes. */
+const MIN_HEADING = 8;
+
+/**
+ * `text` without its first copy of a heading the source wrote twice with nothing between: text
+ * opening with some prefix of the event's name, ending in a non-space, immediately repeated
+ * ("RANGO in 35MMRANGO in 35MM | PG…"). The longest such prefix of at least `MIN_HEADING`
+ * characters goes; any other text comes back unchanged.
+ */
+function withoutRepeatedHeading(text: string, name: string): string {
+  const n = name.replace(/\s+/g, " ").trim();
+  let common = 0;
+  while (common < n.length && common < text.length && n[common] === text[common]) common++;
+  for (let len = Math.min(common, Math.floor(text.length / 2)); len >= MIN_HEADING; len--) {
+    if (!/\s/.test(text[len - 1]) && text.startsWith(text.slice(0, len), len)) return text.slice(len);
+  }
+  return text;
+}
+
+/** A Discovery text field as the body's descriptive line: plain text, repaired as above, at most 300 characters. */
+function descriptionLine(raw: string, name: string): string {
+  const text = plainText(raw, Infinity).replace(RDQUO_ARTIFACT, " “").trim();
+  return clipText(withoutRepeatedHeading(text, name), 300);
+}
+
+/**
  * The descriptive line of the body: the event's own description or info text, or, when all
  * Discovery has is venue rules, "<attraction> on <date> at <place>." The second element says which.
  */
 export function describe(e: Obj, who: string, when: string, place: string): [line: string, described: boolean] {
   for (const field of ["description", "info", "pleaseNote"]) {
-    const text = plainText(str(e[field]), 300);
+    const text = descriptionLine(str(e[field]), str(e.name));
     if (text && !isVenueRules(text)) return [text, true];
   }
   return [[who, when ? `on ${when}` : "", place ? `at ${place}` : ""].filter(Boolean).join(" ") + ".", false];
