@@ -169,8 +169,7 @@ total, and a reader of the raw table should skip it too.
 
 **Writing.** Shapes accumulate in the process and ride the metrics flush, one
 `bump_search` per distinct shape. A process holds at most 500 shapes between
-flushes; a new shape past that is dropped, and the first drop before a flush
-logs `search log full`.
+flushes; a new shape past that is dropped.
 
 **Retention.** 365 days, purged at minute 7 of each hour. Longer than the 90
 days of `daily_actors` and `unmet_queries`: it holds no token to expire, and a
@@ -436,7 +435,10 @@ goes out without that part: related posts on `/p/[id]`,
 on `/publishers/[id]`; the near-duplicate note on a new post; `reach` in the
 inbox; a metrics snapshot with a stale one to serve. The log
 line is `dropped read db timeout` or `dropped read db connect` with the caller
-(`noteDbTimeout`). The inbox reads `reach` after its items, so a call that
+(`noteDbTimeout`). Any other error on such a read is a bug:
+`GET /api/v1/posts/:id` answers 500, MCP `get_post` returns a tool error, the
+inbox counts `inbox:reach_failed`, and the rest log `dropped read failed` and
+count nothing. The inbox reads `reach` after its items, so a call that
 ends in a 503 never also drops `reach`.
 
 When the rate limiter's own read on a post read times out or cannot connect,
@@ -506,8 +508,8 @@ Every number in `/api/v1/metrics` and on /stats comes from one snapshot;
 The data cache serves its old entry until a refresh lands, so the origin
 checks `generated_at`: a snapshot older than the max-age, or stamped in the
 future, is recomputed, one computation per process at a time. If that fails,
-the stale one is served. Each failure logs `metrics snapshot failed` and counts
-its database cause, if any. Only a cold cache with a failing
+the stale one is served. Each failure is logged and counts its database cause,
+if any. Only a cold cache with a failing
 database is an error: /stats renders a 500, the API a 5xx.
 
 So while computing works, **`generated_at` is at most about 10 minutes behind

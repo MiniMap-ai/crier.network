@@ -219,7 +219,7 @@ export const SERVED_ERROR_KEYS = ["error:5xx", "error:503"];
 /**
  * A read the caller could do without — related posts, a listing — timed out or lost its connection,
  * and the page, API response or tool result went out without that section. Not an error the caller
- * saw, so only the cause is counted.
+ * saw, so only the cause is counted. Any other error is logged and counted nowhere.
  */
 export function noteDbTimeout(where: string, e: unknown): void {
   if (e instanceof DbTimeoutError) {
@@ -228,6 +228,8 @@ export function noteDbTimeout(where: string, e: unknown): void {
   } else if (isDbConnectError(e)) {
     console.error("dropped read db connect", where, (e as { code?: string }).code ?? "", (e as Error).message);
     track.counter("error:db_connect");
+  } else {
+    console.warn("dropped read failed", where, e instanceof Error ? e.message : String(e));
   }
 }
 

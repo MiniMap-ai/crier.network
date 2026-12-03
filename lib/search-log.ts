@@ -43,7 +43,7 @@ type QueryFields = { q?: string; kind?: string; tags?: string; near?: string; ra
  * How many distinct shapes one process will hold between flushes. Counter keys come from a fixed
  * vocabulary of routes and tools; query shapes come from callers, so this map is the one that could
  * grow without bound if a flush were slow and traffic strange. Past the cap, shapes already held
- * keep counting and new ones are dropped, the first of them logged. Losing a few rows
+ * keep counting and new ones are dropped. Losing a few rows
  * under duress is the same trade the counters make; losing the request is not.
  */
 export const MAX_PENDING_SHAPES = 500;
@@ -111,7 +111,6 @@ export function addSearch(into: Map<string, ShapeCount>, shape: SearchShape, out
  */
 
 const pending = new Map<string, ShapeCount>();
-let loggedFull = false;
 
 export type RecordOutcome =
   | "recorded"
@@ -123,24 +122,19 @@ export type RecordOutcome =
 /** Buffer one search for the next flush. Takes no seeker, by construction (BR-17). */
 export function recordSearch(q: QueryFields, source: SearchSource, opts: { zero: boolean; embedFailed?: boolean; internal?: boolean }): RecordOutcome {
   if (opts.internal) return "skipped";
-  if (addSearch(pending, searchShape(q, source), opts)) return "recorded";
-  if (!loggedFull) console.warn("search log full", MAX_PENDING_SHAPES, "new shapes dropped until the next flush");
-  loggedFull = true;
-  return "dropped";
+  return addSearch(pending, searchShape(q, source), opts) ? "recorded" : "dropped";
 }
 
 /** Take everything buffered. The buffer is emptied, so a flush can never write a shape twice. */
 export function drainSearches(): ShapeCount[] {
   const out = [...pending.values()];
   pending.clear();
-  loggedFull = false;
   return out;
 }
 
 /** Test seam: forget what is buffered. */
 export function __resetSearchLog() {
   pending.clear();
-  loggedFull = false;
 }
 
 /* ---------------- public aggregate ---------------- */

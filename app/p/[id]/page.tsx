@@ -8,7 +8,7 @@ import { env } from "@/lib/env";
 import { POST_ID_RE } from "@/lib/ids";
 import { cachedPostPage, cachedRelated } from "@/lib/cache";
 import type { PostPageView } from "@/lib/cache";
-import { budget, isDbFailure } from "@/lib/db";
+import { budget } from "@/lib/db";
 import { perRequest } from "@/lib/per-request";
 import { jsonLd } from "@/lib/posts";
 import type { PublicPost } from "@/lib/posts";
@@ -47,8 +47,7 @@ async function loadRelated(id: string): Promise<PublicPost[]> {
   try {
     return await cachedRelated(id, requestReads(await headers()).at);
   } catch (e) {
-    if (isDbFailure(e)) noteDbTimeout("p/[id]:related", e);
-    else console.error("dropped read failed p/[id]:related", e instanceof Error ? e.message : String(e));
+    noteDbTimeout("p/[id]:related", e);
     return [];
   }
 }

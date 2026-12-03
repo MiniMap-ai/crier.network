@@ -105,8 +105,5 @@ export const cachedMetricsSnapshot = unstable_cache(
 export const freshMetricsSnapshot = boundedAge(cachedMetricsSnapshot, () => metricsSnapshot(), {
   maxAgeMs: METRICS_MAX_AGE_S * 1000,
   retryAfterMs: METRICS_RETRY_AFTER_S * 1000,
-  onComputeFailed: (e) => {
-    console.error("metrics snapshot failed", e instanceof Error ? e.message : String(e));
-    noteDbTimeout("metrics-snapshot", e);
-  },
+  onComputeFailed: (e) => noteDbTimeout("metrics-snapshot", e),
 });
