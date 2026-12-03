@@ -98,6 +98,23 @@ test("a cancel that throws or rejects does not mask the timeout", async () => {
   }
 });
 
+const { mayCancel } = await import("../lib/db-timeout.ts");
+
+test("a query written behind another is left to run when it times out, never cancelled", async () => {
+  __resetDbHealth();
+  const pipelined = Object.assign(fakeQuery<string>(), { state: { pid: 1 }, active: false });
+  const err = await withTimeout(pipelined, { label: "pipelined" }).then(() => null, (e: unknown) => e);
+  assert.ok(err instanceof DbTimeoutError, "the caller still gets its timeout");
+  assert.equal(pipelined.cancelled, 0, "a cancel here would hand its answer to the query after it");
+});
+
+test("a query still queued, or the one its connection is answering, is cancelled", () => {
+  assert.ok(mayCancel({ state: null }), "queued: cancel() takes it out of the queue");
+  assert.ok(mayCancel({}), "a plain promise has nothing to cancel, and asking is harmless");
+  assert.ok(mayCancel({ state: { pid: 1 }, active: true }), "running: Postgres is asked to stop it");
+  assert.ok(!mayCancel({ state: { pid: 1 }, active: false }), "written behind another: left alone");
+});
+
 test("withTimeoutOr falls back instead of throwing", async () => {
   __resetDbHealth();
   assert.deepEqual(await withTimeoutOr(fakeQuery<string[]>(), [], { label: "side" }), []);
