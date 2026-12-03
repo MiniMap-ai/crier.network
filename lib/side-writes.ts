@@ -169,8 +169,12 @@ export function applyCounts(tx: Tx, counts: PendingCounts): unknown {
  * `values` as a Postgres array literal, to bind as text. postgres.js serializes a JS array only
  * after a new connection's array-types query has succeeded; once that query fails, it sends `["a"]`
  * as `a`, and Postgres rejects that as a malformed array literal (docs/metrics.md, "When a counter
- * is real"). A literal goes through either way. Numbers must be integers.
+ * is real"). A literal goes through either way. Throws on a number that is not a safe integer.
  */
 export function arrayLiteral(values: readonly (string | number)[]): string {
-  return `{${values.map((v) => (typeof v === "number" ? String(v) : `"${v.replace(/[\\"]/g, "\\$&")}"`)).join(",")}}`;
+  return `{${values.map((v) => {
+    if (typeof v !== "number") return `"${v.replace(/[\\"]/g, "\\$&")}"`;
+    if (!Number.isSafeInteger(v)) throw new Error(`cannot write ${v} in an array literal`);
+    return String(v);
+  }).join(",")}}`;
 }

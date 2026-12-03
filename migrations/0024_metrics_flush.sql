@@ -41,7 +41,10 @@ end $$;
 revoke all on function metrics_flush(jsonb) from public;
 do $$ begin
   if exists (select 1 from pg_roles where rolname = 'anon') then
-    execute 'revoke all on function metrics_flush(jsonb) from anon, authenticated';
+    execute 'revoke all on function metrics_flush(jsonb) from anon';
+  end if;
+  if exists (select 1 from pg_roles where rolname = 'authenticated') then
+    execute 'revoke all on function metrics_flush(jsonb) from authenticated';
   end if;
   if exists (select 1 from pg_roles where rolname = 'crier_app') then
     execute 'grant execute on function metrics_flush(jsonb) to crier_app';

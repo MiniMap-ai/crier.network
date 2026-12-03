@@ -128,6 +128,7 @@ test("an array literal quotes each text element and escapes what would end it", 
   assert.equal(arrayLiteral(["a", 'b"c', "d\\e", "f,g"]), '{"a","b\\"c","d\\\\e","f,g"}');
   assert.equal(arrayLiteral([3, 0]), "{3,0}");
   assert.equal(arrayLiteral([]), "{}");
+  for (const bad of [1.5, NaN, Infinity]) assert.throws(() => arrayLiteral([bad]));
 });
 
 test("nothing pending issues nothing at all", async () => {
