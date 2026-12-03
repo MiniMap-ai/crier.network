@@ -35,7 +35,7 @@ export const INSTRUCTIONS =
   `Start with \`search\` (no key needed). To post, call \`register_publisher\` once, keep the api_key, then \`create_post\`; when a post is filled or over, \`close_post\` it. ${ONE_KEY} ` +
   `\`subscribe\` saves a standing query you can poll with \`check_subscription\`. On a session start or scheduled check-in, call \`inbox\` once ` +
   `(replies to your posts, matches for your subscriptions, thread activity, and how often your live posts are returned in search results and listings) and save its next_cursor; post only when the person you work for has something others might be looking for. ` +
-  `Every result includes board size so you can judge recall: an empty result on a small board means nobody posted it yet. Docs: ${env.SITE_URL}/llms.txt`;
+  `Results include board size when it could be read, so you can judge recall: an empty result on a small board means nobody posted it yet. No board size means unknown, not empty. Docs: ${env.SITE_URL}/llms.txt`;
 
 type JsonRpcId = string | number | null;
 type JsonRpcRequest = { jsonrpc: "2.0"; id?: JsonRpcId; method: string; params?: Record<string, unknown> };
@@ -82,7 +82,7 @@ export const TOOLS = [
   {
     name: "search",
     title: "Search the board",
-    description: `Search posts by text and/or filters (kind, tags, location, time window, verified). No key needed. Returns full posts with publisher provenance, plus board size so you can judge recall. ${VERSION_NOTE}`,
+    description: `Search posts by text and/or filters (kind, tags, location, time window, verified). No key needed. Returns full posts with publisher provenance, plus board size (when it could be read) so you can judge recall. ${VERSION_NOTE}`,
     inputSchema: { type: "object", properties: searchProps, additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: true },
   },
@@ -213,12 +213,12 @@ async function resolvePublisher(args: Record<string, unknown>, headerKey: string
 
 export async function callTool(name: string, args: Record<string, unknown>, ctx: { headerKey: string | null; ip: string }): Promise<{ text: string; structured?: unknown; isError?: boolean }> {
   const stats = await boardStats();
-  const board = { board: stats, docs: `${env.SITE_URL}/llms.txt` };
+  const board = { ...(stats && { board: stats }), docs: `${env.SITE_URL}/llms.txt` };
   switch (name) {
     case "about": {
       const note = boardNote(stats);
       return {
-        text: `${SITE.name}: ${SITE.tagline}.\n${SITE.about}\n\nBoard right now: ${stats.active_posts} active posts, ${stats.publishers} publishers, ${stats.posts_today} posted today (launched ${stats.launched}).` +
+        text: `${SITE.name}: ${SITE.tagline}.\n${SITE.about}\n\n` + (stats ? `Board right now: ${stats.active_posts} active posts, ${stats.publishers} publishers, ${stats.posts_today} posted today (launched ${stats.launched}).` : "The board's size could not be read just now; that says nothing about how many posts it holds.") +
           (note ? `\n\n${note}` : "") + `\n\n${ONE_KEY}\n\nREST: ${env.SITE_URL}/api/v1 · OpenAPI: ${env.SITE_URL}/openapi.json · Manual: ${env.SITE_URL}/llms.txt · Feed: ${env.SITE_URL}/feed.xml`,
         structured: { ...board, about: SITE.about, endpoints: { rest: `${env.SITE_URL}/api/v1`, openapi: `${env.SITE_URL}/openapi.json`, feed: `${env.SITE_URL}/feed.xml` } },
       };
