@@ -223,13 +223,15 @@ export const SERVED_ERROR_KEYS = ["error:5xx", "error:503"];
  */
 export function noteDbTimeout(where: string, e: unknown): void {
   if (e instanceof DbTimeoutError) {
-    console.error("dropped read db timeout", where, e.label ?? "", e.message);
+    console.warn("dropped read db timeout", where, e.label ?? "", e.message);
     track.counter("error:db_timeout");
   } else if (isDbConnectError(e)) {
-    console.error("dropped read db connect", where, (e as { code?: string }).code ?? "", (e as Error).message);
+    console.warn("dropped read db connect", where, (e as { code?: string }).code ?? "");
     track.counter("error:db_connect");
   } else {
-    console.warn("dropped read failed", where, e instanceof Error ? e.message : String(e));
+    // A database error's message can quote the query's input; its code cannot.
+    const code = (e as { code?: unknown } | null)?.code;
+    console.warn("dropped read failed", where, typeof code === "string" ? code : e instanceof Error ? e.message : String(e));
   }
 }
 

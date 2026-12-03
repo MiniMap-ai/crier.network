@@ -229,7 +229,7 @@ export async function rateLimit(key: string, limit: number, windowSeconds: numbe
     [row] = await withTimeout(sql()<{ remaining: number }[]>`select rate_limit_hit(${key}, ${limit}, ${windowSeconds}) as remaining`, { label: "rateLimit", ...wait, ms: limiterWaitMs(wait.ms, failOpen) });
   } catch (e) {
     if (!failOpen || !isDbFailure(e)) throw e;
-    console.warn("rateLimit unavailable", limitScope(key), (e as Error).message);
+    console.warn("rateLimit unavailable", limitScope(key), e instanceof DbTimeoutError ? e.message : (e as { code?: string }).code ?? "");
     return null;
   }
   const remaining = row?.remaining ?? 0;
