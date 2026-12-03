@@ -6,7 +6,7 @@ import { PostList } from "@/components/PostList";
 import { getPublisher, publicPublisher } from "@/lib/publishers";
 import type { PublisherRow } from "@/lib/publishers";
 import { cachedPublisherPosts } from "@/lib/cache";
-import { DB_SIDE_TIMEOUT_MS, budget } from "@/lib/db";
+import { budget } from "@/lib/db";
 import { primaryRead } from "@/lib/page-read";
 import { perRequest } from "@/lib/per-request";
 import type { PublicPost } from "@/lib/posts";
@@ -14,19 +14,35 @@ import type { PublicPost } from "@/lib/posts";
 export const dynamic = "force-dynamic";
 export const maxDuration = 10;
 
+/**
+ * Every read the page makes, from the first: the publisher, then its listing. The rest of
+ * maxDuration is for the metrics flush `after()` runs once the page is sent, which can wait up to
+ * FLUSH_WAIT_MS (lib/metrics.ts) on the same clock. tests/page-budget.test.ts holds the sum.
+ */
+const READS_MS = 3500;
+
+/** One deadline per request for every read it makes, and the one load of its publisher. */
+const requestReads = perRequest(() => ({ at: budget(READS_MS), publisher: undefined as Promise<PublisherRow | null> | undefined }));
+
 type Props = { params: Promise<{ id: string }> };
 
-const requestReads = perRequest(() => ({ publisher: undefined as Promise<PublisherRow | null> | undefined }));
-
-// One primary-key lookup per request, shared by generateMetadata and the body. Its budget is the
-// small one: the listing below needs the rest of what the route is allowed; a slow or failed read is
-// tried again on a second connection within it (lib/page-read.ts).
-// If it fails the page is a 500, and it is counted on the shared promise for the reason given in
-// app/p/[id]/page.tsx: either awaiter may be the one that sees the rejection.
+// The publisher is the one read the page cannot render without, shared by generateMetadata and the
+// body and counted on the shared promise for the reason app/p/[id]/page.tsx gives. A slow or failed
+// read is tried again on a second connection within the same deadline (lib/page-read.ts).
 async function loadPublisher(id: string): Promise<PublisherRow | null> {
   const r = requestReads(await headers());
-  return (r.publisher ??= primaryRead("getPublisher", budget(DB_SIDE_TIMEOUT_MS), (s, at) => getPublisher(id, at, s))
+  return (r.publisher ??= primaryRead("getPublisher", r.at, (s, at) => getPublisher(id, at, s))
     .catch((e: unknown) => { notePageFailure("publishers/[id]", e); throw e; }));
+}
+
+/** Never rejects: null, counted as a degraded read, when the listing could not be had in time. */
+async function loadPosts(id: string): Promise<PublicPost[] | null> {
+  try {
+    return await cachedPublisherPosts(id, requestReads(await headers()).at);
+  } catch (e) {
+    noteDbTimeout("publishers/[id]:posts", e);
+    return null;
+  }
 }
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
@@ -41,8 +57,7 @@ export default async function PublisherPage({ params }: Props) {
   if (!row) notFound();
   const p = publicPublisher(row);
   track.pageView((await headers()).get("user-agent"), "publisher");
-  // The listing is cached and, failing that, droppable: the publisher is the page, the posts are a list.
-  const posts = await cachedPublisherPosts(p.id).catch((e: unknown) => { noteDbTimeout("publishers/[id]:posts", e); return [] as PublicPost[]; });
+  const posts = await loadPosts(p.id);
   return (
     <>
       <h1>{p.name}{p.verified && <span className="verified" style={{ fontSize: 14, marginLeft: 10 }}>✓ verified {p.domain}</span>}</h1>
@@ -54,7 +69,9 @@ export default async function PublisherPage({ params }: Props) {
         <dt>Id</dt><dd><code>{p.id}</code> · <a href={`/api/v1/publishers/${p.id}`}>JSON</a> · <a href={`/feed.xml?publisher=${p.id}`}>RSS</a></dd>
       </dl>
       <h2>Active posts</h2>
-      <PostList posts={posts} empty="No active posts." />
+      {posts
+        ? <PostList posts={posts} empty="No active posts." />
+        : <p className="muted">This publisher&apos;s posts could not be loaded just now. Reload in a few seconds, or read them as <a href={`/api/v1/posts?publisher=${p.id}`}>JSON</a>.</p>}
     </>
   );
 }

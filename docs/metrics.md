@@ -676,6 +676,33 @@ causes: `degraded_reads_7d` (every `degraded:` key), `degraded_reads_by_site_7d`
 Whether a day with a degraded read counts as clean is CRI-57's to say; these
 counters only make it countable.
 
+### Page deadlines
+
+`/p/[id]`, `/publishers/[id]` and `/` each hold every read they make to one
+deadline, `READS_MS` (3.5 s), set once per request (`perRequest`,
+`lib/per-request.ts`) so that Next's second render for the error page and
+`generateMetadata` reuse it rather than start a new one. The rest of the
+10 s `maxDuration` is for the metrics flush, which can wait `FLUSH_WAIT_MS`
+(6 s) after the response; `tests/page-budget.test.ts` holds the sum under the
+limit, so a stalled database ends the request, with its counters, before the
+platform kills it.
+
+On `/p/[id]` and `/publishers/[id]` the post or publisher is the read the page
+cannot render without: it is tried again on a second connection within the same
+deadline (`lib/page-read.ts`), and if both attempts fail the page is a 500,
+counted `error:5xx` by `notePageFailure`. Everything else on those pages, and
+everything on `/`, is a degraded read. A section of `/` that is still waiting
+250 ms past the deadline (`SECTION_GRACE_MS`) is cut off and counted
+`error:deadline`: the database budget runs out first, so only a wait on
+something else, such as Cohere for a text search, ends that way.
+
+Against a database that accepts connections and never answers, measured on
+`next dev`: `/` answers 200 in about 3.6 s with the counts shown as dashes and
+the listing replaced by a line saying it could not be loaded;
+`/publishers/[id]` answers its 500 in about 3.9 s, after one retry. Both leave
+room for the flush's 6 s inside 10 s. What the platform kills for any other
+reason is still counted nowhere ("What these counters cannot see").
+
 ### Embedding failures
 
 Every Cohere `/embed` request runs under a timer in `lib/cohere.ts`: 5 s for a
