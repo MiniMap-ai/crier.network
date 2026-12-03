@@ -6,17 +6,20 @@
  *   --from snapshot|public|fixtures, or --file <saved.json>; default: snapshot if CRIER_SNAPSHOT_KEY is set, else public
  *   --db <url> (DEV_DATABASE_URL, else postgres://postgres:postgres@localhost:5432/crier_dev), --reset, --save <file>,
  *   --site <url> (CRIER_SNAPSHOT_URL, else https://crier.network), --include-expired (public), --allow-remote-host
+ *   --preview: in a Vercel preview build, migrate the pull request's Supabase branch and, if it has no
+ *   posts yet, load the dataset into it; anywhere else, do nothing (lib/preview-db.ts)
  *
  * It never reads DATABASE_URL and refuses production (lib/dev-snapshot.ts). Private tables get synthetic
  * rows and every publisher a fresh dev key, written to .dev/keys.<database>.json. README: Running locally.
  */
 import postgres from "postgres";
 import { spawnSync } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { PG_ENV_VARS, PRODUCTION_REF_SHA256, SNAPSHOT_TABLES, databaseRefusal } from "../lib/dev-snapshot.ts";
+import { PG_ENV_VARS, PRODUCTION_REF_SHA256, SNAPSHOT_TABLES, carriesProductionRef, databaseRefusal } from "../lib/dev-snapshot.ts";
+import { previewDatabase } from "../lib/preview-db.ts";
 import { datasetFromPublicPosts, planLoad, syntheticDataset } from "../lib/dev-dataset.ts";
 import { normalizeSourceKey } from "../lib/source-key.ts";
 
@@ -35,6 +38,11 @@ const file = option("file");
 const from = file ? "file" : option("from") || (process.env.CRIER_SNAPSHOT_KEY ? "snapshot" : "public");
 if (!["snapshot", "public", "fixtures", "file"].includes(from)) die(`--from must be snapshot, public, fixtures or a --file; got ${from}`);
 
+if (flag("preview")) {
+  await loadPreview();
+  process.exit(0);
+}
+
 const refusal = databaseRefusal(dbUrl, { prodRefSha256: PRODUCTION_REF_SHA256, sha256, allowRemote: flag("allow-remote-host"), env: process.env });
 if (refusal) die(`refusing to write to that database: ${refusal}.`);
 // Nothing below, this process or migrate.mjs, may fill a part of the URL in from the shell.
@@ -47,10 +55,29 @@ const maintenance = new URL(dbUrl);
 maintenance.pathname = "/postgres";
 
 await prepareDatabase();
-migrate();
+migrate([], { DATABASE_URL: dbUrl, MIGRATION_DATABASE_URL: dbUrl });
 const data = await fetchDataset();
 if (option("save")) { await writeFile(option("save"), JSON.stringify(data)); console.log(`db-dev: saved the dataset to ${option("save")}`); }
-await load(data);
+await writeKeys((await load(data, target)).keys);
+
+/** The branch is the preview's alone, so only an empty one is filled: a later push keeps what is there. */
+async function loadPreview() {
+  const branch = previewDatabase(process.env, {
+    carriesProductionRef: (text) => carriesProductionRef(text, PRODUCTION_REF_SHA256, sha256),
+    hmac: (key, message) => createHmac("sha256", key).update(message).digest("hex"),
+  });
+  if (branch.kind === "skip") { console.log(`db-dev: ${branch.reason} — skipping`); return; }
+  if (branch.kind === "refuse") die(`refusing to touch this preview's database: ${branch.reason}.`);
+  for (const k of PG_ENV_VARS) delete process.env[k];
+  migrate(["--if-preview"], {});
+  const url = new URL(branch.migration);
+  const db = connect(url);
+  let posts;
+  try { [{ n: posts }] = await db`select count(*)::int as n from posts`; } finally { await db.end(); }
+  if (posts > 0) { console.log(`db-dev: the preview database already has ${posts} posts; leaving it as it is`); return; }
+  await load(await fetchDataset(), url);
+  console.log("db-dev: nobody holds this preview's dev keys; register a publisher on the preview to post.");
+}
 
 async function prepareDatabase() {
   const admin = connect(maintenance);
@@ -74,9 +101,9 @@ async function prepareDatabase() {
   } finally { await db.end(); }
 }
 
-function migrate() {
-  const run = spawnSync(process.execPath, [path.join(root, "scripts/migrate.mjs")], {
-    cwd: root, stdio: "inherit", env: { ...process.env, DATABASE_URL: dbUrl, MIGRATION_DATABASE_URL: dbUrl },
+function migrate(args, env) {
+  const run = spawnSync(process.execPath, [...process.execArgv, path.join(root, "scripts/migrate.mjs"), ...args], {
+    cwd: root, stdio: "inherit", env: { ...process.env, ...env },
   });
   if (run.status !== 0) die("migrations failed; see above");
 }
@@ -127,12 +154,14 @@ async function publicPages() {
   return pages;
 }
 
-async function load(data) {
+/** Inserts the dataset into the empty database at `url` and returns the plan; dies if it has posts. */
+async function load(data, url) {
+  const name = decodeURIComponent(url.pathname.replace(/^\//, ""));
   const plan = planLoad(data, { sha256, token, normalizeSourceKey });
-  const db = connect(target);
+  const db = connect(url);
   try {
     const [{ n }] = await db`select count(*)::int as n from posts`;
-    if (n > 0) die(`${dbName} already has ${n} posts; pass --reset to start over`);
+    if (n > 0) die(`${name} already has ${n} posts; pass --reset to start over`);
     await db.begin(async (tx) => {
       // Load as stored: the triggers would recount replies, extend thread expiry and bump post counts.
       await tx`set local session_replication_role = replica`;
@@ -148,11 +177,15 @@ async function load(data) {
       await tx`update posts p set report_count = r.n from (select post_id, count(*)::int as n from reports group by post_id) r where r.post_id = p.id`;
     });
   } finally { await db.end(); }
+  console.log(`db-dev: loaded ${plan.publishers.length} publishers, ${plan.sources.length} sources, ${plan.posts.length} posts into ${name}` +
+    (plan.orphaned_replies ? ` (${plan.orphaned_replies} replies whose thread is not public loaded as top-level posts)` : ""));
+  return plan;
+}
+
+async function writeKeys(keys) {
   const keysFile = path.join(root, `.dev/keys.${dbName}.json`);
   await mkdir(path.dirname(keysFile), { recursive: true });
-  await writeFile(keysFile, JSON.stringify(plan.keys, null, 2) + "\n", { mode: 0o600 });
-  console.log(`db-dev: loaded ${plan.publishers.length} publishers, ${plan.sources.length} sources, ${plan.posts.length} posts into ${dbName}` +
-    (plan.orphaned_replies ? ` (${plan.orphaned_replies} replies whose thread is not public loaded as top-level posts)` : ""));
+  await writeFile(keysFile, JSON.stringify(keys, null, 2) + "\n", { mode: 0o600 });
   console.log(`db-dev: dev keys for every publisher are in ${path.relative(process.cwd(), keysFile)}; no post has an embedding (semantic search and related posts are empty until the cron backfills live posts with COHERE_API_KEY set).`);
   console.log(`db-dev: put DATABASE_URL=${dbUrl} in .env.local and run npm run dev`);
 }
