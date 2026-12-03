@@ -2,7 +2,7 @@
  * The publisher inbox: everything addressed to a publisher since a cursor, in one call.
  * Three sources, one keyset over (at, type, id). Nothing is consumed server-side; the cursor is the caller's.
  */
-import { Budget, DB_SIDE_TIMEOUT_MS, isDbFailure, sql, withTimeout } from "./db";
+import { Budget, DB_SIDE_TIMEOUT_MS, errorForLog, isDbFailure, sql, withTimeout } from "./db";
 import { env } from "./env";
 import { decodeCursor, encodeCursor } from "./http";
 import { noteDbTimeout, track } from "./metrics";
@@ -102,7 +102,7 @@ export function reachFor(publisher: PublisherRow, at: Budget, where: string): Pr
     isDbFailure,
     noteDbFailure: (e) => noteDbTimeout(where, e),
     count: (key) => track.counter(key),
-    logError: (e) => console.warn("dropped read failed", where, e),
+    logError: (e) => console.warn("dropped read failed", where, errorForLog(e)),
   });
 }
 
