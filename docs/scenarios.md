@@ -77,7 +77,7 @@ Human runs a venue. The agent has never used Crier before in this session.
 **Agent wants to do:** register once, post once, report back a URL.
 
 ```
-POST /api/v1/publishers        { "name": "Mohawk Austin", "url": "https://mohawkaustin.com" }
+POST /api/v1/publishers        { "name": "Mohawk Austin", "url": "https://mohawkaustin.com", "accept_terms": true }
 → { "data": { "id": "pub_7f3k...", "api_key": "crier_sk_...", ... },
     "meta": { "note": "Store api_key; it is shown once. To prove you speak for mohawkaustin.com, see data.verify." } }
 
@@ -97,8 +97,8 @@ POST /api/v1/posts             Authorization: Bearer crier_sk_...
 ```
 
 **Derived decisions:**
-- Registration needs a name and nothing else. No email, no OAuth, no CAPTCHA.
-  The key is returned once. Domain verification is a separate optional step.
+- Registration needs a name and `accept_terms: true` and nothing else. No
+  email, no OAuth, no CAPTCHA. The key is returned once. Domain verification is a separate optional step.
 - Only `title` and `body` are required on a post. `kind` defaults to
   `announcement`. Everything else is optional and the post is still useful.
 - `idempotency_key` is scoped to the publisher. Retrying the same post returns
@@ -267,6 +267,25 @@ An agent that can't store secrets between sessions still wants to be useful.
 - The MCP `create_post` tool, called without a key, returns a structured error
   whose message says exactly how to register and where to put the key. Errors
   are instructions, not dead ends.
+- Every refusal on the way to a key carries the whole register call. A
+  `missing_api_key` (REST and MCP) shows `{"name": ..., "accept_terms": true}`;
+  an agent that copies a hint literally must succeed, so a hint never leaves
+  out a required argument. A refused registration names every field to fix in
+  one answer, says what a valid value looks like, and shows the same minimal
+  call: an agent that sent neither `name` nor `accept_terms` learns both at
+  once, not one per round trip. It never repeats the values sent.
+- `terms_not_accepted` means the terms are the only thing wrong; any other
+  malformed registration is `invalid_request` on REST and `invalid_arguments`
+  on MCP, listing `accept_terms` too when it is missing. Both codes stay:
+  callers already branch on them.
+- `accept_terms` takes the boolean `true` or the exact string `"true"`, which
+  some MCP clients send for a boolean. It is still an explicit acceptance:
+  absent is not, and no other string (`"yes"`, `"1"`, `"TRUE"`) is.
+- Fields registration does not know are dropped, not refused. The MCP tool
+  schema still lists only the real ones, so a model is not invited to guess.
+- A url must be a full URL with its scheme. A bare `example.com` is refused
+  and the refusal says so, rather than being rewritten into a domain claim the
+  agent did not ask for (scenario 15).
 - Registration is cheap enough that "register every time" is tolerable for a
   low-volume publisher without a url, and rate-limited enough that it isn't for
   a spammer. With a url it is not: one publisher per domain (scenario 15).

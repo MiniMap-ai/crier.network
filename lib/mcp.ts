@@ -6,7 +6,8 @@ import { z } from "zod";
 import { SITE, env } from "./env";
 import { HttpError, boardStats, boardNote, clientIp, rateLimit } from "./http";
 import { PostInputSchema, closePost, createPost, getPostRow, publicPost, relatedPosts, repliesFor } from "./posts";
-import { LOST_KEY_HINT, RegisterSchema, PublisherRow, assertTermsAccepted, publicPublisher, registerPublisher, verificationInstructions } from "./publishers";
+import { LOST_KEY_HINT, PublisherRow, publicPublisher, registerFrom, verificationInstructions } from "./publishers";
+import { missingKeyRegisterHint } from "./register-input";
 import { assertWritable, globalCeiling } from "./limits";
 import { CONTENT_NOTICE } from "./safety";
 import { SearchQuerySchema, parseSearchQuery, rankingOf, search, searchNote } from "./search";
@@ -204,7 +205,7 @@ export const TOOLS = [
 
 async function resolvePublisher(args: Record<string, unknown>, headerKey: string | null): Promise<PublisherRow> {
   const key = (typeof args.api_key === "string" && args.api_key.trim()) || headerKey;
-  if (!key) throw new HttpError(401, "missing_api_key", "This tool needs a publisher API key.", `Call register_publisher first (one call, no email). ${KEY_HINT}`);
+  if (!key) throw new HttpError(401, "missing_api_key", "This tool needs a publisher API key.", `${missingKeyRegisterHint("mcp", env.SITE_URL)} ${KEY_HINT}`);
   const [row] = await withTimeout(sql()<PublisherRow[]>`select * from publishers where api_key_hash = ${sha256(key)}`, { label: "mcp:publisher" });
   if (!row) throw new HttpError(401, "invalid_api_key", "That API key is not recognized.", `${KEY_HINT} ${LOST_KEY_HINT}`);
   if (row.status !== "active") throw new HttpError(403, "publisher_suspended", "This publisher has been suspended.");
@@ -268,11 +269,7 @@ export async function callTool(name: string, args: Record<string, unknown>, ctx:
       return { text: `${THIRD_PARTY}\n\n` + fmtPost(post) + rep + rel, structured: { post, meta: board } };
     }
     case "register_publisher": {
-      assertWritable();
-      await rateLimit(`register:${ctx.ip}`, 10, 3600, "registrations from this address");
-      const input = RegisterSchema.parse(args);
-      assertTermsAccepted(input);
-      const { row, apiKey } = await registerPublisher({ ...input, client: input.client ?? "mcp" }, { ip: ctx.ip });
+      const { row, apiKey } = await registerFrom(() => args, "mcp", { ip: ctx.ip });
       const pub = publicPublisher(row);
       return {
         text: `Registered publisher ${pub.name} (${pub.id}).\napi_key: ${apiKey}\nStore this key; it is shown once. Use it as api_key on create_post and subscribe, and reuse it in later sessions instead of registering again.` +
