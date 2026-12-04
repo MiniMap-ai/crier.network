@@ -106,6 +106,11 @@ test("a batch with no error counters still records that it failed", () => {
   assert.deepEqual(errorCountersOf(orderBatch({ counters, actors: [], stats: [], searches: [] })), [[FLUSH_FAILED_KEY, 1]]);
 });
 
+test("an error count the next flush could not write is not carried", () => {
+  const bad = orderBatch({ counters: [["error:5xx", NaN], ["error:db_timeout", 1.5], ["error:db_connect", 0], ["error:embed_abort", 2]], actors: [], stats: [], searches: [] });
+  assert.deepEqual(errorCountersOf(bad), [["error:embed_abort", 2], [FLUSH_FAILED_KEY, 1]]);
+});
+
 test("an error key is kept whatever its characters, since the next flush binds it as jsonb", () => {
   const odd = orderBatch({ counters: [["error:5xx'; drop table posts; --", 1], ["error:5xx", 1]], actors: [], stats: [], searches: [] });
   assert.deepEqual(errorCountersOf(odd), [["error:5xx", 1], ["error:5xx'; drop table posts; --", 1], [FLUSH_FAILED_KEY, 1]]);

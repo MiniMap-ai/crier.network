@@ -77,10 +77,11 @@ export const FLUSH_FAILED_KEY = "error:metrics_flush_failed";
 /**
  * What a daily batch that failed must not take with it: its `error:` counters, plus one
  * FLUSH_FAILED_KEY, in lock order, for the caller to carry to its next flush. Other counters,
- * actors, stats and shapes are left to the loss line.
+ * actors, stats and shapes are left to the loss line. So is a count metrics_flush could not cast to
+ * bigint: carried, it would fail every later flush it rode in.
  */
 export function errorCountersOf(b: CounterBatch): [string, number][] {
-  const kept = new Map(b.counters.filter(([k]) => k.startsWith("error:")));
+  const kept = new Map(b.counters.filter(([k, n]) => k.startsWith("error:") && Number.isSafeInteger(n) && n > 0));
   kept.set(FLUSH_FAILED_KEY, (kept.get(FLUSH_FAILED_KEY) ?? 0) + 1);
   return [...kept].sort((a, b) => byText(a[0], b[0]));
 }
