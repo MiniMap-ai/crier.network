@@ -121,10 +121,7 @@ export function withTimeout<T>(query: Pending<T>, opts: WaitOpts = {}): Promise<
       reject(new DbTimeoutError(ms, opts.label));
     }, ms);
   });
-  return Promise.race([query, expiry]).then(
-    (value) => { clearTimeout(timer); return value as T; },
-    (e: unknown) => { clearTimeout(timer); throw e; },
-  );
+  return Promise.race([query, expiry]).finally(() => clearTimeout(timer)) as Promise<T>;
 }
 
 /**
