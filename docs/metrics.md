@@ -378,6 +378,12 @@ only the runtime log shows. They can count an error twice, since a statement
 whose answer was lost may have committed. Every other counter undercounts and
 never overcounts.
 
+A process whose pool has stopped answering cannot flush at all, so its error
+counters wait in the buffer. `noteTimeout` (`lib/db-timeout.ts`) replaces the
+client after a run of read timeouts, and the next flush writes them. Without
+that replacement a stuck pool is neither healed nor counted, so a week of
+zeros in the table does not show the replacement is unused.
+
 **Why no transaction and no bound arrays.** In postgres.js 3.4.9, a query
 cancelled while queued behind another on its connection hands its answer to
 the next query (porsager/postgres#1252), and a BEGIN can go out without
