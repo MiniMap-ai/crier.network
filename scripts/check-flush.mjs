@@ -2,9 +2,9 @@
 /**
  * Holds the metrics flush to docs/metrics.md, "Lock order" and "When a counter is real", against a
  * real Postgres and the real postgres.js: what lib/flush-batch.ts sends lands from a pooled client
- * without a BEGIN, waits on a row lock no longer than metrics_flush allows, the error counters' own
- * statement lands on a client of its own, and a read that times out while pipelined leaves its
- * connection answering the right queries. The unit tests check the same code against a recorder.
+ * without a BEGIN, waits on a row lock no longer than metrics_flush allows, and a read that times out
+ * while pipelined leaves its connection answering the right queries. The unit tests check the same
+ * code against a recorder.
  *
  *   SCRATCH_DATABASE_URL=postgres://... npm run check:flush
  *
@@ -12,7 +12,7 @@
  * its own and removes them when done, so it can run against any throwaway database.
  */
 import postgres from "postgres";
-import { orderBatch, saveCountersStatement, writeBatch } from "../lib/flush-batch.ts";
+import { orderBatch, writeBatch } from "../lib/flush-batch.ts";
 import { withTimeout } from "../lib/db-timeout.ts";
 import { applyCounts } from "../lib/side-writes.ts";
 
@@ -44,7 +44,6 @@ async function holdCounter(key) {
 }
 
 const KEYS = "chkflush:%";
-const SAVED = "error:chkflush_saved";
 const SEARCH_Q = "chkflush shape";
 const PUBLISHER = "pub_chkflush";
 const POST = "chkflush";
@@ -80,17 +79,6 @@ try {
   const waited = Date.now() - started;
   await release();
   check(locked.error?.code === "55P03" && waited < 3000, `a flush that meets a locked counter row gives up at metrics_flush's lock_timeout (${locked.error?.code ?? "no error"}, ${waited} ms)`);
-
-  const rescue = postgres(url, { prepare: false, max: 1, fetch_types: false, onnotice: () => {} });
-  await rescue.unsafe(saveCountersStatement([[SAVED, 2]], 1000)).simple();
-  check(String(await counter(SAVED)) === "2", "the error counters' statement lands on a one-connection client that fetched no types");
-  const releaseSaved = await holdCounter(SAVED);
-  const savedAt = Date.now();
-  const blocked = await settle(rescue.unsafe(saveCountersStatement([[SAVED, 1]], 300)).simple());
-  const savedWaited = Date.now() - savedAt;
-  await releaseSaved();
-  check(blocked.error?.code === "55P03" && savedWaited < 1500, `its SET LOCAL bounds its own lock wait (${blocked.error?.code ?? "no error"}, ${savedWaited} ms)`);
-  await rescue.end();
 
   console.log("a process whose array types never loaded");
   // A failed array-types query on a new connection leaves postgres.js where fetch_types: false starts.
@@ -138,7 +126,7 @@ try {
   check(await idleInTransaction() === 0, "and nothing is left idle in transaction");
   await pair.end({ timeout: 1 });
 } finally {
-  await probe`delete from daily_counters where day = current_date and (key like ${KEYS} or key = ${SAVED})`;
+  await probe`delete from daily_counters where day = current_date and key like ${KEYS}`;
   await probe`delete from daily_actors where day = current_date and actor = 'chkflush-actor'`;
   await probe`delete from search_log where day = current_date and q = ${SEARCH_Q}`;
   await probe`update stats_daily set searches = ${searchesBefore.n} where day = current_date`;

@@ -3,11 +3,11 @@
  * No raw addresses, no per-person history. See docs/metrics.md for definitions.
  */
 import { after } from "next/server";
-import { DbTimeoutError, budget, errorCounterSql, errorForLog, isDbConnectError, sideWrite, sql, withTimeout } from "./db";
+import { DbTimeoutError, budget, errorForLog, isDbConnectError, sideWrite, sql, withTimeout } from "./db";
 import type { SearchQuery, SearchResult } from "./search";
 import { drainSearches, foldDemand, isUnmet, normalizeQuery, recordSearch, roundNear } from "./search-log";
 import type { DemandRow, SearchSource } from "./search-log";
-import { describeBatch, isEmptyBatch, orderBatch, saveErrorCounters, writeBatch } from "./flush-batch";
+import { describeBatch, errorCountersOf, isEmptyBatch, orderBatch, writeBatch } from "./flush-batch";
 import type { ActorCount } from "./flush-batch";
 import { SIDE_WRITE_TIMEOUT_KEY, applyCounts, drainCounts, drainSideWritesLost, hasPendingCounts, noteRetrievals, noteSideWriteLost, noteView } from "./side-writes";
 import { classifyUserAgent } from "./user-agent";
@@ -57,10 +57,6 @@ let flushScheduled = false;
  */
 const FLUSH_WAIT_MS = 6000;
 
-/** Held back from FLUSH_WAIT_MS to save a failed batch's error counters; their lock wait is shorter. */
-const SAVE_ERRORS_MS = 1500;
-const SAVE_LOCK_TIMEOUT_MS = 1000;
-
 /**
  * Two statements, one after the other: the daily counters, then the per-post views and
  * retrievals. Apart, so a slow per-post upsert never holds a counter row (docs/metrics.md, "Lock
@@ -81,7 +77,7 @@ async function flush() {
   pendingActors.clear();
   pendingStats.clear();
   if (isEmptyBatch(batch) && !hasPendingCounts(counts)) return;
-  const at = budget(FLUSH_WAIT_MS - SAVE_ERRORS_MS);
+  const at = budget(FLUSH_WAIT_MS);
   // A flush that loses anything is one `error:side_write_timeout`, whichever statement lost it.
   let failed = false;
   let outOfTime = false;
@@ -92,9 +88,8 @@ async function flush() {
       failed = true;
       outOfTime = e instanceof DbTimeoutError;
       console.warn("metrics flush lost", errorForLog(e), describeBatch(batch));
-      const unsaved = await saveErrorCounters(batch, (statement) => withTimeout(errorCounterSql().unsafe(statement).simple(), { ms: SAVE_ERRORS_MS, label: "metrics:flush:save", ownClient: true }), SAVE_LOCK_TIMEOUT_MS);
       // Not scheduled: a flush that schedules one from inside its own failure can loop.
-      for (const [k, n] of unsaved) pendingCounters.set(k, (pendingCounters.get(k) ?? 0) + n);
+      for (const [k, n] of errorCountersOf(batch)) pendingCounters.set(k, (pendingCounters.get(k) ?? 0) + n);
     }
   }
   if (hasPendingCounts(counts)) {

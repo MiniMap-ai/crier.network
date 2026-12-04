@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { FLUSH_FAILED_KEY, LOST_KEYS_SHOWN, describeBatch, errorCountersOf, flushPayload, isEmptyBatch, orderBatch, saveCountersStatement, saveErrorCounters, writeBatch } from "../lib/flush-batch.ts";
+import { FLUSH_FAILED_KEY, LOST_KEYS_SHOWN, describeBatch, errorCountersOf, flushPayload, isEmptyBatch, orderBatch, writeBatch } from "../lib/flush-batch.ts";
 import type { ActorCount, SqlTag } from "../lib/flush-batch.ts";
 import type { ShapeCount } from "../lib/search-log.ts";
 
@@ -106,42 +106,12 @@ test("a batch with no error counters still records that it failed", () => {
   assert.deepEqual(errorCountersOf(orderBatch({ counters, actors: [], stats: [], searches: [] })), [[FLUSH_FAILED_KEY, 1]]);
 });
 
-test("an error key that could not be written as a literal is left to the loss line", () => {
+test("an error count the next flush could not write is not carried", () => {
+  const bad = orderBatch({ counters: [["error:5xx", NaN], ["error:db_timeout", 1.5], ["error:db_connect", 0], ["error:embed_abort", 2]], actors: [], stats: [], searches: [] });
+  assert.deepEqual(errorCountersOf(bad), [["error:embed_abort", 2], [FLUSH_FAILED_KEY, 1]]);
+});
+
+test("an error key is kept whatever its characters, since the next flush binds it as jsonb", () => {
   const odd = orderBatch({ counters: [["error:5xx'; drop table posts; --", 1], ["error:5xx", 1]], actors: [], stats: [], searches: [] });
-  assert.deepEqual(errorCountersOf(odd), [["error:5xx", 1], [FLUSH_FAILED_KEY, 1]]);
-});
-
-test("the saved counters go in one statement with no parameters and a bounded lock wait", () => {
-  const statement = saveCountersStatement([["error:5xx", 1], [FLUSH_FAILED_KEY, 1]], 1000);
-  assert.equal(statement,
-    "set local lock_timeout = '1000ms'; insert into daily_counters (day, key, n) values (current_date, 'error:5xx', 1), " +
-    "(current_date, 'error:metrics_flush_failed', 1) on conflict (day, key) do update set n = daily_counters.n + excluded.n");
-});
-
-test("a key or count that would not be a plain literal is refused rather than written", () => {
-  assert.throws(() => saveCountersStatement([["error:it's", 1]], 1000), /cannot save/);
-  assert.throws(() => saveCountersStatement([["route:GET /", 1]], 1000), /cannot save/);
-  assert.throws(() => saveCountersStatement([["error:5xx", 1.5]], 1000), /cannot save/);
-  assert.throws(() => saveCountersStatement([["error:5xx", 0]], 1000), /cannot save/);
-});
-
-const quietly = async <T>(fn: () => Promise<T>): Promise<T> => {
-  const [warn, error] = [console.warn, console.error];
-  console.warn = console.error = () => {};
-  try { return await fn(); } finally { [console.warn, console.error] = [warn, error]; }
-};
-
-test("saved error counters are written once and nothing is carried", async () => {
-  const sent: string[] = [];
-  const unsaved = await quietly(() => saveErrorCounters(withErrors, async (s) => { sent.push(s); }, 1000));
-  assert.equal(sent.length, 1);
-  assert.match(sent[0], /'error:5xx', 1\).*'error:metrics_flush_failed', 1\)/);
-  assert.deepEqual(unsaved, []);
-});
-
-test("error counters that could not be saved are handed back to carry, without a second attempt", async () => {
-  let attempts = 0;
-  const unsaved = await quietly(() => saveErrorCounters(withErrors, async () => { attempts++; throw new Error("The database did not answer within 1500 ms"); }, 1000));
-  assert.equal(attempts, 1);
-  assert.deepEqual(unsaved, errorCountersOf(withErrors));
+  assert.deepEqual(errorCountersOf(odd), [["error:5xx", 1], ["error:5xx'; drop table posts; --", 1], [FLUSH_FAILED_KEY, 1]]);
 });
