@@ -60,8 +60,6 @@ function connect(max: number) {
     });
 }
 
-export type Sql = ReturnType<typeof connect>;
-
 export function toVectorLiteral(v: number[]): string {
   return "[" + v.map((x) => (Number.isFinite(x) ? x.toFixed(6) : "0")).join(",") + "]";
 }
