@@ -1,9 +1,9 @@
 /**
- * What one call to Cohere's /embed came to, and whether to make it once more.
+ * What one call to Cohere's /embed came to.
  *
- * lib/cohere.ts makes the call and counts the outcome; this module decides what the outcome was and
- * whether a second attempt fits. It has no imports so `node --test` can load it. The counters are
- * defined in docs/metrics.md, "Embedding failures".
+ * lib/cohere.ts makes the call and counts the outcome; this module decides what the outcome was. It
+ * has no imports so `node --test` can load it. The counters are defined in docs/metrics.md,
+ * "Embedding failures".
  */
 
 /**
@@ -27,19 +27,4 @@ export function classifyThrown(aborted: boolean, ms: number, e: unknown): EmbedF
 /** The `daily_counters` key one failed attempt is counted under. */
 export function failureCounter(f: EmbedFailure): "error:embed_abort" | "error:embed_error" {
   return f.cause === "abort" ? "error:embed_abort" : "error:embed_error";
-}
-
-/** The pause before the one retry, in milliseconds. */
-export const EMBED_RETRY_BACKOFF_MS = 500;
-
-/**
- * Should a failed attempt be made once more? Only the first attempt is ever retried, and only when
- * the caller passed a deadline (epoch milliseconds) that the pause plus a full second attempt fits
- * before. A caller without one, such as a search, never retries. A 4xx other
- * than 429 is a request Cohere will refuse again, so it is not retried.
- */
-export function shouldRetryEmbed(f: EmbedFailure, at: { attempt: number; now: number; deadline?: number; attemptMs: number }): boolean {
-  if (at.attempt !== 1 || at.deadline === undefined) return false;
-  if (f.cause === "status" && f.status !== 429 && f.status < 500) return false;
-  return at.deadline - at.now >= EMBED_RETRY_BACKOFF_MS + at.attemptMs;
 }
