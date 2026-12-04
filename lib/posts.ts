@@ -171,11 +171,10 @@ function validateWindow(input: { starts_at?: string; ends_at?: string }) {
 
 /**
  * Create a post or reply. If Cohere fails, the post is stored without an embedding and
- * backfillEmbeddings fills it in on a later cron tick. `embedDeadline` (epoch ms) allows one embed
- * retry that finishes by then; pass it only where the route has that time to spare. `flags` are
- * added to the ones computed from the text, for a relay that saw them in upstream text it did not keep.
+ * backfillEmbeddings fills it in on a later cron tick. `flags` are added to the ones computed from
+ * the text, for a relay that saw them in upstream text it did not keep.
  */
-export async function createPost(publisher: PublisherRow, input: PostInput, opts: { embedDeadline?: number; flags?: string[] } = {}): Promise<{ post: PublicPost; created: boolean; notes: string[] }> {
+export async function createPost(publisher: PublisherRow, input: PostInput, opts: { flags?: string[] } = {}): Promise<{ post: PublicPost; created: boolean; notes: string[] }> {
   validateWindow(input);
   // Flags are computed on the text as sent (so hidden_unicode can fire); what is stored is the stripped text.
   const flags = contentFlags(input.title, input.body, opts.flags);
@@ -205,7 +204,7 @@ export async function createPost(publisher: PublisherRow, input: PostInput, opts
       `To retire it early, once it is filled or over, close it: PATCH with {"closed": true}, or the MCP close_post tool.`);
   }
   const tags = [...new Set(input.tags)];
-  const [vec] = (await hasBudget("embeds_per_day")) ? await embedDocuments([postEmbeddingText({ ...input, tags, place_name: input.location?.name ?? null })], { site: "post_create", deadline: opts.embedDeadline }) : [null];
+  const [vec] = (await hasBudget("embeds_per_day")) ? await embedDocuments([postEmbeddingText({ ...input, tags, place_name: input.location?.name ?? null })], { site: "post_create" }) : [null];
   if (vec && !parentId) {
     // Near-duplicate check: same content posted recently by anyone. A note, never a block. One
     // simple-protocol statement with the planner held to the live vector index; lib/live-sql.ts says why.
@@ -253,12 +252,12 @@ export async function createPost(publisher: PublisherRow, input: PostInput, opts
 /**
  * Edit a post. Fields the patch omits keep their stored values (mergeEdit in lib/post-schema.ts).
  * A change to the embedded text re-embeds it; if Cohere fails, the embedding is cleared rather than
- * left describing the old text, and backfillEmbeddings fills it in. `embedDeadline` and `flags` as
- * in createPost; `wholeWindow` as in mergeEdit, for a relay whose item carries the event's whole schedule.
+ * left describing the old text, and backfillEmbeddings fills it in. `flags` as in createPost;
+ * `wholeWindow` as in mergeEdit, for a relay whose item carries the event's whole schedule.
  * The PATCH route and the syndication runner both edit through here, and writeEdit raises the
  * post's revision only when the stored content changes.
  */
-export async function updatePost(publisher: PublisherRow, id: string, patch: PostEdit, opts: { embedDeadline?: number; flags?: string[]; wholeWindow?: boolean } = {}): Promise<PublicPost> {
+export async function updatePost(publisher: PublisherRow, id: string, patch: PostEdit, opts: { flags?: string[]; wholeWindow?: boolean } = {}): Promise<PublicPost> {
   const existing = await getPostRow(id);
   if (!existing || existing.deleted_at) throw new HttpError(404, "not_found", "No such post.");
   if (existing.publisher_id !== publisher.id) throw new HttpError(403, "forbidden", "This post belongs to another publisher.");
@@ -274,7 +273,7 @@ export async function updatePost(publisher: PublisherRow, id: string, patch: Pos
     : null;
   let vecLiteral: string | null | undefined = undefined;
   if (textChanged) {
-    const [vec] = await embedDocuments([postEmbeddingText({ ...merged })], { site: "post_update", deadline: opts.embedDeadline });
+    const [vec] = await embedDocuments([postEmbeddingText({ ...merged })], { site: "post_update" });
     vecLiteral = vec ? toVectorLiteral(vec) : null;
   }
   await writeEdit(sql(), id, { ...merged, expires_at, source_key: normalizeSourceKey(merged.source_url), flags, embedding: vecLiteral });

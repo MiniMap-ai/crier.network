@@ -1,6 +1,6 @@
 /**
  * The daily-table half of the metrics flush: what one flush writes to `daily_counters`,
- * `daily_actors`, `stats_daily` and `search_log`, the order it writes it in, and what is saved
+ * `daily_actors`, `stats_daily` and `search_log`, the order it writes it in, and what is kept
  * when that write fails.
  *
  * The batch is one statement, `metrics_flush(jsonb)` (migrations/0024_metrics_flush.sql), so the
@@ -74,51 +74,16 @@ export function writeBatch(sql: SqlTag, b: CounterBatch): unknown {
 /** Lands beside a failed batch's error counters: one per daily batch that did not write. */
 export const FLUSH_FAILED_KEY = "error:metrics_flush_failed";
 
-/** The only keys saveCountersStatement writes, because it writes them as SQL literals. */
-const SAVABLE_KEY = /^error:[a-z0-9_.:-]{1,100}$/;
-
 /**
  * What a daily batch that failed must not take with it: its `error:` counters, plus one
- * FLUSH_FAILED_KEY, in lock order. Other counters, actors, stats and shapes are left to the loss line.
+ * FLUSH_FAILED_KEY, in lock order, for the caller to carry to its next flush. Other counters,
+ * actors, stats and shapes are left to the loss line. So is a count metrics_flush could not cast to
+ * bigint: carried, it would fail every later flush it rode in.
  */
 export function errorCountersOf(b: CounterBatch): [string, number][] {
-  const kept = new Map(b.counters.filter(([k, n]) => SAVABLE_KEY.test(k) && Number.isSafeInteger(n) && n > 0));
+  const kept = new Map(b.counters.filter(([k, n]) => k.startsWith("error:") && Number.isSafeInteger(n) && n > 0));
   kept.set(FLUSH_FAILED_KEY, (kept.get(FLUSH_FAILED_KEY) ?? 0) + 1);
   return [...kept].sort((a, b) => byText(a[0], b[0]));
-}
-
-/**
- * One simple-protocol query adding `counters` to today's `daily_counters` rows. It binds no
- * parameters and opens no transaction block, so neither the binding nor the BEGIN that failed a flush
- * can fail it. Its SET LOCAL holds in the implicit transaction of a multi-statement query. Throws on
- * a key or count it cannot write as a literal; errorCountersOf yields only ones it can.
- */
-export function saveCountersStatement(counters: [string, number][], lockTimeoutMs: number): string {
-  const rows = counters.map(([k, n]) => {
-    if (!SAVABLE_KEY.test(k) || !Number.isSafeInteger(n) || n <= 0) throw new Error(`cannot save counter ${JSON.stringify(k)}=${n} as a literal`);
-    return `(current_date, '${k}', ${n})`;
-  });
-  return `set local lock_timeout = '${Math.max(1, Math.round(lockTimeoutMs))}ms'; ` +
-    `insert into daily_counters (day, key, n) values ${rows.join(", ")} on conflict (day, key) do update set n = daily_counters.n + excluded.n`;
-}
-
-/**
- * After a daily batch failed: write its error counters once through `write`, which must reach the
- * database by a client other than the one that failed. Never retried here, since the request may be
- * dying. Returns what is still unwritten, for the caller to carry to its next flush: nothing, or all
- * of them.
- */
-export async function saveErrorCounters(b: CounterBatch, write: (statement: string) => Promise<unknown>, lockTimeoutMs: number): Promise<[string, number][]> {
-  const counters = errorCountersOf(b);
-  const shown = counters.map(([k, n]) => `${k}=${n}`).join(", ");
-  try {
-    await write(saveCountersStatement(counters, lockTimeoutMs));
-    console.warn("metrics flush saved its error counters", shown);
-    return [];
-  } catch (e) {
-    console.warn("metrics flush could not save its error counters; carrying them to the next flush", (e as { code?: string }).code ?? "", shown);
-    return counters;
-  }
 }
 
 /** How many counter keys a loss line names before it summarizes the rest. */

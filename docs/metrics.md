@@ -276,7 +276,7 @@ it was meant to spare.
 | `error:metrics_flush_failed` | Failed daily flush statement ("When a counter is real") | |
 | `error:unhandled_rejection` | Rejection nothing handled | `failures_7d` |
 | `error:embed_abort`, `error:embed_error` | Failed `/embed` attempt ("Embedding failures") | `embed_aborts_7d`, `embed_errors_7d` |
-| `embed:failed:<search\|subscription\|post_create\|post_update\|backfill>`, `embed:retried`, `embed:recovered` | See "Embedding failures" | |
+| `embed:failed:<search\|subscription\|post_create\|post_update\|backfill>` | See "Embedding failures" | |
 | `inbox:reach_skipped` | Inbox call answered without `reach`: its items read left under 500 ms of its 8 s budget | `inbox_reach_skips_7d` |
 | `inbox:reach_failed` | Inbox call answered without `reach`: the reach read failed other than by a database timeout or refused connection. A bug | `inbox_reach_failures_7d` |
 
@@ -367,12 +367,11 @@ The flush runs after the response, on the shared client `sql()`, as two
 statements and no transaction ("Lock order").
 
 When the daily statement fails, everything it carried is lost except its
-`error:` counters. Those are written at once, with one
-`error:metrics_flush_failed`, on `errorCounterSql` (`lib/db.ts`): a
-one-connection client nothing else uses, one simple-protocol statement with
-literal keys and a 1 s lock timeout, in the 1.5 s held back from the flush's
-6 s. If that fails too, they wait in the buffer for the next flush; nothing is
-retried in a request that may be dying.
+`error:` counters. Those go back into the buffer, with one
+`error:metrics_flush_failed` (`errorCountersOf`, `lib/flush-batch.ts`), and
+are written by the next flush. The failed flush does not schedule one, so they
+wait for the next counter the process records; nothing is retried in a request
+that may be dying.
 
 So the error counters are complete unless a process died with them, which
 only the runtime log shows. They can count an error twice, since a statement
@@ -408,8 +407,8 @@ and takes them in a fixed order:
 - **Bounded.** `metrics_flush` sets `lock_timeout` 1.5 s itself: there is no
   transaction block for a SET LOCAL, and a `statement_timeout` on a function
   does not bound its caller. The `post_counts` upsert has no lock timeout. The
-  client waits at most 4.5 s for both statements (`FLUSH_WAIT_MS`, 6 s, less
-  the 1.5 s for error counters) and cancels one still running then.
+  client waits at most 6 s for both statements (`FLUSH_WAIT_MS`) and cancels
+  one still running then.
 
 The statements run in sequence: the pool has four connections per instance,
 and requests need them more than a flush needs the time. If the daily
@@ -467,12 +466,7 @@ are causes, never in `errors_7d`:
 - `error:embed_abort`: an attempt our timer cut off. `error:embed_error`: an
   attempt that failed otherwise (non-2xx, or never completed). With no key
   configured nothing is sent and nothing counted.
-- `embed:failed:<site>`: a call that ended with no embedding. A call with a
-  retry can be two failed attempts but one `embed:failed:<site>`.
-- `embed:retried`, `embed:recovered`: the one retry, and those that worked.
-  Only the syndication cron retries: the retry must end by the run's deadline
-  (`runDue`, 100 s in a 300 s route), and no other caller passes a deadline.
-  A 4xx other than 429 is not retried.
+- `embed:failed:<site>`: a call that ended with no embedding.
 
 Without an embedding, a search answers from full-text and trigram alone,
 reports `ranking: "lexical"` (or `"lexical+rerank"`) in `/api/v1/search`'s

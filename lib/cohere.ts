@@ -1,6 +1,6 @@
 import { env } from "./env";
 import { track } from "./metrics";
-import { EMBED_RETRY_BACKOFF_MS, classifyThrown, failureCounter, shouldRetryEmbed } from "./embed-outcome";
+import { classifyThrown, failureCounter } from "./embed-outcome";
 import type { EmbedFailure, EmbedSite } from "./embed-outcome";
 
 // Cohere embed-v4.0: asymmetric embeddings (documents vs queries), 1024 dims.
@@ -42,35 +42,21 @@ async function call<T>(path: string, body: unknown, timeoutMs = DOCUMENT_TIMEOUT
 
 type EmbedResponse = { embeddings: { float: number[][] } };
 
-/**
- * Where an embedding is wanted, and until when. `deadline` is epoch milliseconds by which a retry
- * would have to finish; pass it only from a caller whose route has that time to spare. Without it
- * a failure is final.
- */
-export type EmbedOpts = { site: EmbedSite; deadline?: number };
+/** Where an embedding is wanted, as counted in `embed:failed:<site>`. */
+export type EmbedOpts = { site: EmbedSite };
 
 /**
- * One /embed request, made once more if shouldRetryEmbed allows it. Every failed attempt counts
- * under its cause; a call that ends with no vectors counts once more as `embed:failed:<site>`.
+ * One /embed request. A failure counts under its cause and once more as `embed:failed:<site>`.
  * `failed` is false when no key is configured: nothing failed, there was nothing to call.
  */
 async function embed(texts: string[], inputType: "search_document" | "search_query", timeoutMs: number, opts: EmbedOpts): Promise<{ vectors: number[][] | null; failed: boolean }> {
   const body = { model: EMBED_MODEL, texts, input_type: inputType, embedding_types: ["float"], output_dimension: EMBED_DIMS };
-  for (let attempt = 1; ; attempt++) {
-    const r = await call<EmbedResponse>("/embed", body, timeoutMs);
-    if (r.ok) {
-      if (attempt > 1) track.counter("embed:recovered");
-      return { vectors: r.value.embeddings.float, failed: false };
-    }
-    if (!r.failure) return { vectors: null, failed: false };
-    track.counter(failureCounter(r.failure));
-    if (!shouldRetryEmbed(r.failure, { attempt, now: Date.now(), deadline: opts.deadline, attemptMs: timeoutMs })) {
-      track.counter(`embed:failed:${opts.site}`);
-      return { vectors: null, failed: true };
-    }
-    track.counter("embed:retried");
-    await new Promise((resolve) => setTimeout(resolve, EMBED_RETRY_BACKOFF_MS));
-  }
+  const r = await call<EmbedResponse>("/embed", body, timeoutMs);
+  if (r.ok) return { vectors: r.value.embeddings.float, failed: false };
+  if (!r.failure) return { vectors: null, failed: false };
+  track.counter(failureCounter(r.failure));
+  track.counter(`embed:failed:${opts.site}`);
+  return { vectors: null, failed: true };
 }
 
 /** One vector per text, in order, or a null for each when Cohere is unavailable. A post stored with a null is filled later by backfillEmbeddings. */
