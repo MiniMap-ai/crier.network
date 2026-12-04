@@ -22,7 +22,6 @@ import type { Budget } from "./db";
 import { PublicPost, getPostRow, indexable, publicPost, relatedPosts, repliesFor } from "./posts";
 import { metricsSnapshot, noteDbTimeout } from "./metrics";
 import { METRICS_MAX_AGE_S, METRICS_RETRY_AFTER_S, METRICS_REVALIDATE_S, boundedAge } from "./metrics-freshness";
-import { primaryRead } from "./page-read";
 import { search } from "./search";
 
 /** Long enough to absorb a crawl, short enough that a hidden post disappears on its own. */
@@ -37,19 +36,15 @@ export type PostPageView = {
   replies: PublicPost[];
 };
 
-// Only a cache miss reaches a caller; a stale entry is served while this revalidates in the
-// background, so there is no cached copy to fall back on and the fallback is a second connection.
 async function loadPostPage(id: string, at: Budget): Promise<PostPageView | null> {
-  return primaryRead("getPostRow", at, async (s, at) => {
-    const row = await getPostRow(id, undefined, at, s);
-    if (!row) return null;
-    // A connection whose replies have fallen out of step with its queries can hand one query
-    // another's rows, and this answer is cached under `id` for a minute.
-    if (row.id !== id) throw new Error(`getPostRow(${id}) was answered with post ${row.id}`);
-    const post = publicPost(row);
-    const replies = post.reply_count > 0 || post.kind === "thread" ? (await repliesFor(id, 50, undefined, at, s)).posts : [];
-    return { post, deleted: !!row.deleted_at, hidden: !!row.hidden_at, syndicated: row.syndicated, indexable: indexable(row), replies };
-  });
+  const row = await getPostRow(id, undefined, at);
+  if (!row) return null;
+  // A connection whose replies have fallen out of step with its queries can hand one query
+  // another's rows, and this answer is cached under `id` for a minute.
+  if (row.id !== id) throw new Error(`getPostRow(${id}) was answered with post ${row.id}`);
+  const post = publicPost(row);
+  const replies = post.reply_count > 0 || post.kind === "thread" ? (await repliesFor(id, 50, undefined, at)).posts : [];
+  return { post, deleted: !!row.deleted_at, hidden: !!row.hidden_at, syndicated: row.syndicated, indexable: indexable(row), replies };
 }
 
 /**

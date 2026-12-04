@@ -277,7 +277,6 @@ it was meant to spare.
 | `error:unhandled_rejection` | Rejection nothing handled | `failures_7d` |
 | `error:embed_abort`, `error:embed_error` | Failed `/embed` attempt ("Embedding failures") | `embed_aborts_7d`, `embed_errors_7d` |
 | `embed:failed:<search\|subscription\|post_create\|post_update\|backfill>` | See "Embedding failures" | |
-| `read:retried`, `read:recovered` | Page primary read retried, and retry used ("What these counters cannot see") | |
 | `inbox:reach_skipped` | Inbox call answered without `reach`: its items read left under 500 ms of its 8 s budget | `inbox_reach_skips_7d` |
 | `inbox:reach_failed` | Inbox call answered without `reach`: the reach read failed other than by a database timeout or refused connection. A bug | `inbox_reach_failures_7d` |
 
@@ -445,14 +444,6 @@ ends in a 503 never also drops `reach`.
 When the rate limiter's own read on a post read times out or cannot connect,
 the post read goes ahead unchecked, counted nowhere and logged as a warning,
 `rateLimit unavailable`.
-
-A page's primary read (the post on `/p/[id]`, the publisher on
-`/publishers/[id]`) is sent again on a one-connection client of its own if the
-shared client has not answered in a second or fails sooner, with 500 ms of
-budget left (`lib/page-read.ts`). `read:retried` counts second attempts,
-`read:recovered` those whose answer was used: a 500 not served if the first
-had failed, perhaps only time if it was slow (`primary read retried` logs
-which). When both fail, the 500 counts under the first attempt's cause.
 
 `error:unhandled_rejection` counts a rejection nothing handled
 (`lib/process-guard.ts`, installed by `instrumentation.ts`). It is a cause, not

@@ -187,15 +187,10 @@ export function withTimeout<T>(query: Pending<T>, opts: WaitOpts = {}): Promise<
  * reads has a four-times budget and can still outlive the route's maxDuration; with it, the whole
  * render is bounded by the same number the route is.
  */
-export type Budget = (label: string) => { ms: number; label: string; ownClient?: boolean };
+export type Budget = (label: string) => { ms: number; label: string };
 
 /** What withTimeout takes: a budget's answer, or a bare `ms` and `label`. */
 type WaitOpts = { ms?: number; label?: string; ownClient?: boolean };
-
-/** The same deadline as `at`, for queries sent on a client other than the shared one. */
-export function onOwnClient(at: Budget): Budget {
-  return (label) => ({ ...at(label), ownClient: true });
-}
 
 /**
  * A read started after the budget is spent is meant to fail immediately — the request has already
