@@ -3,7 +3,8 @@
  * Holds the metrics flush to docs/metrics.md, "Lock order" and "When a counter is real", against a
  * real Postgres and the real postgres.js: what lib/flush-batch.ts sends lands from a pooled client
  * without a BEGIN, waits on a row lock no longer than metrics_flush allows, and a read that times out
- * while pipelined leaves its connection answering the right queries. The unit tests check the same code against a recorder.
+ * while pipelined leaves its connection answering the right queries. The unit tests check the same
+ * code against a recorder.
  *
  *   SCRATCH_DATABASE_URL=postgres://... npm run check:flush
  *
