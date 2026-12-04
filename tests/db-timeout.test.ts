@@ -9,7 +9,7 @@ process.env.CRIER_DB_RESET_AFTER_TIMEOUTS = "3";
 // between, so the two shapes the guard has to tell apart are both reachable here.
 process.env.CRIER_DB_RESET_AFTER_MS = "100";
 
-const { DB_SIDE_TIMEOUT_MS, DB_TIMEOUT_MS, DbTimeoutError, __resetDbHealth, budget, isDbFailure, onOwnClient, withTimeout } = await import("../lib/db-timeout.ts");
+const { DB_SIDE_TIMEOUT_MS, DB_TIMEOUT_MS, DbTimeoutError, __resetDbHealth, budget, isDbFailure, withTimeout } = await import("../lib/db-timeout.ts");
 
 type FakeQuery<T> = PromiseLike<T> & {
   execute: () => void;
@@ -202,23 +202,21 @@ test("CRI-70: five soft deadlines beside a primary read that answers leave the p
   forgetClient();
 });
 
-test("a read answered on the fallback client does not clear the shared pool's run of timeouts", async () => {
+test("a read answered on a client of its own does not clear the shared pool's run of timeouts", async () => {
   __resetDbHealth();
   const client = fakeClient();
-  const fallback = onOwnClient(budget(1000));
   await timeOut();
   await timeOut();
-  await withTimeout(fakeQuery<string>({ value: "ok", delayMs: 1 }), fallback("getPostRow"));
+  await withTimeout(fakeQuery<string>({ value: "ok", delayMs: 1 }), { ms: 1000, label: "getPostRow", ownClient: true });
   await timeOut();
-  assert.equal(client.ended.length, 1, "a wedged shared pool must still be replaced while its reads are rescued elsewhere");
+  assert.equal(client.ended.length, 1, "a wedged shared pool must still be replaced while another client answers");
   forgetClient();
 });
 
-test("timeouts on the fallback client do not replace the shared pool", async () => {
+test("timeouts on a client of its own do not replace the shared pool", async () => {
   __resetDbHealth();
   const client = fakeClient();
-  const fallback = onOwnClient(budget(60));
-  for (let i = 0; i < 4; i++) await timeOut(fallback("getPostRow"));
+  for (let i = 0; i < 4; i++) await timeOut({ ms: 60, label: "getPostRow", ownClient: true });
   assert.equal(client.ended.length, 0);
   assert.equal(currentClient(), client);
   forgetClient();

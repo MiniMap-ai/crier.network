@@ -7,7 +7,6 @@ import { getPublisher, publicPublisher } from "@/lib/publishers";
 import type { PublisherRow } from "@/lib/publishers";
 import { cachedPublisherPosts } from "@/lib/cache";
 import { DB_SIDE_TIMEOUT_MS, budget } from "@/lib/db";
-import { primaryRead } from "@/lib/page-read";
 import { perRequest } from "@/lib/per-request";
 import type { PublicPost } from "@/lib/posts";
 
@@ -19,13 +18,12 @@ type Props = { params: Promise<{ id: string }> };
 const requestReads = perRequest(() => ({ publisher: undefined as Promise<PublisherRow | null> | undefined }));
 
 // One primary-key lookup per request, shared by generateMetadata and the body. Its budget is the
-// small one: the listing below needs the rest of what the route is allowed; a slow or failed read is
-// tried again on a second connection within it (lib/page-read.ts).
+// small one: the listing below needs the rest of what the route is allowed.
 // If it fails the page is a 500, and it is counted on the shared promise for the reason given in
 // app/p/[id]/page.tsx: either awaiter may be the one that sees the rejection.
 async function loadPublisher(id: string): Promise<PublisherRow | null> {
   const r = requestReads(await headers());
-  return (r.publisher ??= primaryRead("getPublisher", budget(DB_SIDE_TIMEOUT_MS), (s, at) => getPublisher(id, at, s))
+  return (r.publisher ??= getPublisher(id, budget(DB_SIDE_TIMEOUT_MS))
     .catch((e: unknown) => { notePageFailure("publishers/[id]", e); throw e; }));
 }
 
