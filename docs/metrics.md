@@ -276,7 +276,7 @@ it was meant to spare.
 | `error:metrics_flush_failed` | Failed daily flush statement ("When a counter is real") | |
 | `error:unhandled_rejection` | Rejection nothing handled | `failures_7d` |
 | `error:embed_abort`, `error:embed_error` | Failed `/embed` attempt ("Embedding failures") | `embed_aborts_7d`, `embed_errors_7d` |
-| `embed:failed:<search\|subscription\|post_create\|post_update\|backfill>`, `embed:retried`, `embed:recovered` | See "Embedding failures" | |
+| `embed:failed:<search\|subscription\|post_create\|post_update\|backfill>` | See "Embedding failures" | |
 | `read:retried`, `read:recovered` | Page primary read retried, and retry used ("What these counters cannot see") | |
 | `inbox:reach_skipped` | Inbox call answered without `reach`: its items read left under 500 ms of its 8 s budget | `inbox_reach_skips_7d` |
 | `inbox:reach_failed` | Inbox call answered without `reach`: the reach read failed other than by a database timeout or refused connection. A bug | `inbox_reach_failures_7d` |
@@ -475,12 +475,7 @@ are causes, never in `errors_7d`:
 - `error:embed_abort`: an attempt our timer cut off. `error:embed_error`: an
   attempt that failed otherwise (non-2xx, or never completed). With no key
   configured nothing is sent and nothing counted.
-- `embed:failed:<site>`: a call that ended with no embedding. A call with a
-  retry can be two failed attempts but one `embed:failed:<site>`.
-- `embed:retried`, `embed:recovered`: the one retry, and those that worked.
-  Only the syndication cron retries: the retry must end by the run's deadline
-  (`runDue`, 100 s in a 300 s route), and no other caller passes a deadline.
-  A 4xx other than 429 is not retried.
+- `embed:failed:<site>`: a call that ended with no embedding.
 
 Without an embedding, a search answers from full-text and trigram alone,
 reports `ranking: "lexical"` (or `"lexical+rerank"`) in `/api/v1/search`'s
