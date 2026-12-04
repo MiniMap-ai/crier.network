@@ -368,12 +368,11 @@ The flush runs after the response, on the shared client `sql()`, as two
 statements and no transaction ("Lock order").
 
 When the daily statement fails, everything it carried is lost except its
-`error:` counters. Those are written at once, with one
-`error:metrics_flush_failed`, on `errorCounterSql` (`lib/db.ts`): a
-one-connection client nothing else uses, one simple-protocol statement with
-literal keys and a 1 s lock timeout, in the 1.5 s held back from the flush's
-6 s. If that fails too, they wait in the buffer for the next flush; nothing is
-retried in a request that may be dying.
+`error:` counters. Those go back into the buffer, with one
+`error:metrics_flush_failed` (`errorCountersOf`, `lib/flush-batch.ts`), and
+are written by the next flush. The failed flush does not schedule one, so they
+wait for the next counter the process records; nothing is retried in a request
+that may be dying.
 
 So the error counters are complete unless a process died with them, which
 only the runtime log shows. They can count an error twice, since a statement
@@ -409,8 +408,8 @@ and takes them in a fixed order:
 - **Bounded.** `metrics_flush` sets `lock_timeout` 1.5 s itself: there is no
   transaction block for a SET LOCAL, and a `statement_timeout` on a function
   does not bound its caller. The `post_counts` upsert has no lock timeout. The
-  client waits at most 4.5 s for both statements (`FLUSH_WAIT_MS`, 6 s, less
-  the 1.5 s for error counters) and cancels one still running then.
+  client waits at most 6 s for both statements (`FLUSH_WAIT_MS`) and cancels
+  one still running then.
 
 The statements run in sequence: the pool has four connections per instance,
 and requests need them more than a flush needs the time. If the daily
