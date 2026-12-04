@@ -202,26 +202,6 @@ test("CRI-70: five soft deadlines beside a primary read that answers leave the p
   forgetClient();
 });
 
-test("a read answered on a client of its own does not clear the shared pool's run of timeouts", async () => {
-  __resetDbHealth();
-  const client = fakeClient();
-  await timeOut();
-  await timeOut();
-  await withTimeout(fakeQuery<string>({ value: "ok", delayMs: 1 }), { ms: 1000, label: "getPostRow", ownClient: true });
-  await timeOut();
-  assert.equal(client.ended.length, 1, "a wedged shared pool must still be replaced while another client answers");
-  forgetClient();
-});
-
-test("timeouts on a client of its own do not replace the shared pool", async () => {
-  __resetDbHealth();
-  const client = fakeClient();
-  for (let i = 0; i < 4; i++) await timeOut({ ms: 60, label: "getPostRow", ownClient: true });
-  assert.equal(client.ended.length, 0);
-  assert.equal(currentClient(), client);
-  forgetClient();
-});
-
 // ---------- connection failures, as distinct from timeouts ----------
 
 const lostConnection = (code: string) => Object.assign(new Error(`write ${code} aws-0-us-east-1.pooler.supabase.com:6543`), { code });

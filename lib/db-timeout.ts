@@ -134,6 +134,10 @@ function noteHealthy() {
  * in the same second while their connections are still coming up, which is how CRI-70 was served —
  * so the run has to outlive a full read budget as well, which no single burst can.
  *
+ * Nothing else recovers from that, and nothing else lets it be counted: the metrics flush writes
+ * through the same client, so a silent pool keeps that instance's `error:` counters out of
+ * `daily_counters` until the client is replaced (docs/metrics.md, "When a counter is real").
+ *
  * The old client is drained, not destroyed: `end({ timeout: 0 })` failed every query still on it
  * with CONNECTION_DESTROYED, the page's primary read and the metrics flush included.
  */
@@ -159,9 +163,6 @@ function noteTimeout() {
  * The clock starts when the query is queued rather than when it gets a connection: a request that
  * never gets a connection has to fail on the same budget as one that does. `execute()` enqueues the
  * query here instead of leaving it until the first `await`.
- *
- * `ownClient` marks a query sent on a client other than the shared one: its answer or timeout says
- * nothing about the shared pool, so it neither clears nor extends the run that replaces it.
  */
 export function withTimeout<T>(query: Pending<T>, opts: WaitOpts = {}): Promise<T> {
   const ms = opts.ms ?? DB_TIMEOUT_MS;
@@ -177,8 +178,8 @@ export function withTimeout<T>(query: Pending<T>, opts: WaitOpts = {}): Promise<
     }, ms);
   });
   return Promise.race([query, expiry]).then(
-    (value) => { clearTimeout(timer); if (!opts.ownClient) noteHealthy(); return value as T; },
-    (e: unknown) => { clearTimeout(timer); if (e instanceof DbTimeoutError && !opts.ownClient) noteTimeout(); throw e; },
+    (value) => { clearTimeout(timer); noteHealthy(); return value as T; },
+    (e: unknown) => { clearTimeout(timer); if (e instanceof DbTimeoutError) noteTimeout(); throw e; },
   );
 }
 
@@ -190,7 +191,7 @@ export function withTimeout<T>(query: Pending<T>, opts: WaitOpts = {}): Promise<
 export type Budget = (label: string) => { ms: number; label: string };
 
 /** What withTimeout takes: a budget's answer, or a bare `ms` and `label`. */
-type WaitOpts = { ms?: number; label?: string; ownClient?: boolean };
+type WaitOpts = { ms?: number; label?: string };
 
 /**
  * A read started after the budget is spent is meant to fail immediately — the request has already
