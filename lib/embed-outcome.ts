@@ -28,4 +28,3 @@ export function classifyThrown(aborted: boolean, ms: number, e: unknown): EmbedF
 export function failureCounter(f: EmbedFailure): "error:embed_abort" | "error:embed_error" {
   return f.cause === "abort" ? "error:embed_abort" : "error:embed_error";
 }
-

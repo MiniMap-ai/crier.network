@@ -16,4 +16,3 @@ test("aborts and every other failure are counted under separate keys", () => {
   assert.equal(failureCounter({ cause: "status", status: 502 }), "error:embed_error");
   assert.equal(failureCounter({ cause: "network", message: "ECONNRESET" }), "error:embed_error");
 });
-
