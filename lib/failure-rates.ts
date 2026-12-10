@@ -50,6 +50,6 @@ export function failureRates(counts: Readonly<Record<string, number>>, requests:
     return { type, keys: [...keys], count, rate: requests > 0 ? Math.round((count / requests) * 1e6) / 1e6 : 0 };
   });
   const over = types.filter((t) => requests > 0 && t.count / requests > FAILURE_RATE_THRESHOLD);
-  const countedElsewhere = Object.entries(COUNTED_ELSEWHERE).map(([key, types]) => ({ key, counted_as: [...types] }));
-  return { threshold: FAILURE_RATE_THRESHOLD, types, over_threshold: over.map((t) => t.type), counted_elsewhere: countedElsewhere };
+  const counted_elsewhere = Object.entries(COUNTED_ELSEWHERE).map(([key, countedAs]) => ({ key, counted_as: [...countedAs] }));
+  return { threshold: FAILURE_RATE_THRESHOLD, types, over_threshold: over.map((t) => t.type), counted_elsewhere };
 }
