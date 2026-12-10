@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { FAILURE_RATE_THRESHOLD, FAILURE_TYPES, failureRates, totalRequests } from "../lib/failure-rates.ts";
+import { COUNTED_ELSEWHERE, FAILURE_RATE_THRESHOLD, FAILURE_TYPES, failureRates, totalRequests } from "../lib/failure-rates.ts";
 
 test("requests are API requests, page renders and MCP tool calls together", () => {
   assert.equal(totalRequests({ api: 27, pages: 20_917, mcp_tool_calls: 56 }), 21_000);
@@ -40,8 +40,23 @@ test("every type is built from error: keys, and no key is counted in two types",
   const keys = Object.values(FAILURE_TYPES).flat();
   assert.ok(keys.every((k) => k.startsWith("error:")));
   assert.equal(new Set(keys).size, keys.length);
-  assert.ok(!keys.includes("error:503"));
-  assert.ok(!keys.includes("error:metrics_flush_failed"));
+});
+
+test("a key counted elsewhere is in no type and names only real types", () => {
+  const keys = Object.values(FAILURE_TYPES).flat();
+  for (const [key, types] of Object.entries(COUNTED_ELSEWHERE)) {
+    assert.ok(!keys.includes(key), key);
+    assert.ok(types.length > 0, key);
+    for (const t of types) assert.ok(Object.hasOwn(FAILURE_TYPES, t), `${key} -> ${t}`);
+  }
+});
+
+test("the result lists the keys counted elsewhere, without counts", () => {
+  const r = failureRates({ "error:503": 4 }, 100);
+  assert.deepEqual(r.counted_elsewhere, [
+    { key: "error:503", counted_as: ["db_timeout", "db_connect"] },
+    { key: "error:metrics_flush_failed", counted_as: ["side_write_lost"] },
+  ]);
 });
 
 test("the result survives a JSON round trip unchanged", () => {

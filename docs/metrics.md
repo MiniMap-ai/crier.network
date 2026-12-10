@@ -134,6 +134,10 @@ request; `requests_by_surface_7d` gives the parts:
 failure no `error:` key counts (a platform 504, an MCP `internal_error`) has no
 type.
 
+`failures_7d.counted_elsewhere` carries those keys in the payload, from
+`COUNTED_ELSEWHERE`: each entry has `key` and `counted_as`, the types that
+already count it. It has no counts; `health.errors_503_7d` has the 503s.
+
 `failures_7d.threshold` is 0.0003. A type whose rate is strictly above it is in
 `failures_7d.over_threshold` and needs a ticket. With no requests, nothing is
 over.
