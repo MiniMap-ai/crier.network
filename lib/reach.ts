@@ -97,8 +97,8 @@ export function reachSentence(reach: Reach): string | null {
 
 /**
  * Under this much of the inbox's budget left, the reach read is not started. The items read has
- * spent the rest, so the pool is slow enough that a read this short would most likely be cancelled
- * at its deadline, costing a connection and a cancel round trip for nothing.
+ * spent the rest, so the pool is slow enough that a read this short would most likely time out,
+ * leaving the query to hold a connection for nothing.
  */
 export const REACH_MIN_MS = 500;
 

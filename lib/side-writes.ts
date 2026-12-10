@@ -4,12 +4,11 @@
  * **Rule one: a side write must be registered with the platform, not merely bounded.** Under Fluid
  * compute an instance may be suspended once the response is out and nothing registered is pending.
  * An unawaited promise and its timeout freeze with it and thaw on some later, unrelated invocation,
- * where the timer immediately finds its deadline long past, cancels a query that may never have
- * been sent, and logs the failure against whatever route happens to be running. That is exactly
- * what `db read failed bumpViews … within 2500 ms` was: 68 of them in 24 hours, attributed to `/`,
- * `/api/v1/search` and `/api/v1/board`, none of which has ever called `bumpViews`. Work registered
- * with `after()` keeps the invocation alive until it finishes, which is what makes the bound mean
- * what it says.
+ * where the timer immediately finds its deadline long past and logs the failure against whatever
+ * route happens to be running. That is exactly what `db read failed bumpViews … within 2500 ms` was:
+ * 68 of them in 24 hours, attributed to `/`, `/api/v1/search` and `/api/v1/board`, none of which
+ * has ever called `bumpViews`. Work registered with `after()` keeps the invocation alive until it
+ * finishes, which is what makes the bound mean what it says.
  *
  * **Rule two: a counter is not a write.** Views and retrievals are `+1`s, so they accumulate in
  * this process and the metrics flush applies them in one statement of their own,
@@ -23,7 +22,7 @@
  */
 
 /** What this module needs from a postgres.js pending query. Plain promises are accepted too. */
-type Pending<T> = PromiseLike<T> & { execute?: () => unknown; cancel?: () => unknown };
+type Pending<T> = PromiseLike<T> & { execute?: () => unknown };
 
 /**
  * How work is kept alive past the response: `after` from next/server in a request, and in a script,
@@ -143,7 +142,7 @@ export type Tx = (strings: TemplateStringsArray, ...args: unknown[]) => unknown;
 
 /**
  * The batched views and retrievals as one upsert into `post_counts`, returned unsent so the flush's
- * withTimeout can queue it and cancel it; nothing pending is a settled promise and no statement. The
+ * withTimeout can queue it; nothing pending is a settled promise and no statement. The
  * caller awaits it, and counts and logs a failure. Never in the statement that writes the daily
  * counters (docs/metrics.md, "Lock order").
  *

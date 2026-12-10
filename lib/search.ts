@@ -201,18 +201,18 @@ export async function search(q: SearchQuery, opts: { retrievals: boolean; at?: B
     //
     // The planner will not take that index on its own (lib/live-sql.ts says why), so the statement
     // runs with sorting ruled out, `set local` inside a transaction of its own because the filters
-    // here are the caller's and go as parameters, which the simple protocol cannot carry. Both
-    // statements are bounded and cancellable inside the transaction; a timeout rolls it back.
+    // here are the caller's and go as parameters, which the simple protocol cannot carry. The wait
+    // is on the transaction, not on a statement inside it (`withTimeout` says why).
     const vecParams = [...b.params, vec ? toVectorLiteral(vec) : null, VECTOR_CANDIDATE_MAX_DISTANCE, POOL];
     const sem: Promise<{ id: string }[]> = vec
-      ? s.begin(async (tx) => {
-        await withTimeout(tx.unsafe(NO_SORT), at("search:semantic:set"));
-        return withTimeout(tx.unsafe<{ id: string }[]>(
+      ? withTimeout(s.begin(async (tx) => {
+        await tx.unsafe(NO_SORT);
+        return tx.unsafe<{ id: string }[]>(
           `select p.id from posts p join publishers u on u.id = p.publisher_id
             where ${b.where} and p.live and p.embedding is not null and (p.embedding <=> $${vecParams.length - 2}::vector) <= $${vecParams.length - 1}
             order by p.embedding <=> $${vecParams.length - 2}::vector
-            limit $${vecParams.length}`, vecParams as never[]), at("search:semantic"));
-      }) as Promise<{ id: string }[]>
+            limit $${vecParams.length}`, vecParams as never[]);
+      }) as Promise<{ id: string }[]>, at("search:semantic"))
       : Promise.resolve([] as { id: string }[]);
     // Trigram fallback for typos and short names, only when FTS is thin.
     const [ftsRows, semRows] = await Promise.all([fts, sem]);

@@ -164,24 +164,22 @@ test("a side write is registered with the platform, not simply fired", async () 
   assert.equal(drainSideWritesLost(), 0);
 });
 
-test("a side write that never answers is bounded, cancelled, counted and warned about", async () => {
+test("a side write that never answers is bounded, counted and warned about", async () => {
   reset();
   const registered: (() => Promise<void>)[] = [];
   const sideWrite = sideWriteWith((task) => { registered.push(task); });
-  let cancelled = 0;
 
   sideWrite("deliveries:polled", () => Object.assign(
     // Never settles, which is the shape lib/db-timeout.ts exists for: a pooler that authenticated
     // the client and then went quiet looks exactly like this.
     new Promise<unknown>(() => {}),
-    { execute: () => {}, cancel: () => { cancelled++; } },
+    { execute: () => {} },
   ));
 
   const started = Date.now();
   const { warnings } = await capturingWarnings(() => registered[0]());
   const elapsed = Date.now() - started;
 
-  assert.equal(cancelled, 1, "the query is cancelled so its pool slot comes back");
   // A timer may fire a millisecond before Date.now() agrees it is due; the budget is not short by it.
   assert.ok(elapsed >= DB_SIDE_TIMEOUT_MS - 1, `gave up after ${elapsed} ms, before the ${DB_SIDE_TIMEOUT_MS} ms budget`);
   assert.equal(warnings.length, 1);
