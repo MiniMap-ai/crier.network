@@ -64,8 +64,8 @@ export function flushPayload(b: CounterBatch) {
 }
 
 /**
- * The whole batch as one statement, returned unsent so the caller's withTimeout can queue it and
- * cancel it. It is its own transaction: it applies all of the batch or none of it.
+ * The whole batch as one statement, returned unsent so the caller's withTimeout can queue it. It is
+ * its own transaction: it applies all of the batch or none of it.
  */
 export function writeBatch(sql: SqlTag, b: CounterBatch): unknown {
   return sql`select metrics_flush(${flushPayload(b)}::jsonb)`;

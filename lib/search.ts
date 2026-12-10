@@ -202,7 +202,7 @@ export async function search(q: SearchQuery, opts: { retrievals: boolean; at?: B
     // The planner will not take that index on its own (lib/live-sql.ts says why), so the statement
     // runs with sorting ruled out, `set local` inside a transaction of its own because the filters
     // here are the caller's and go as parameters, which the simple protocol cannot carry. Both
-    // statements are bounded and cancellable inside the transaction; a timeout rolls it back.
+    // statements are bounded inside the transaction; a timeout rolls it back.
     const vecParams = [...b.params, vec ? toVectorLiteral(vec) : null, VECTOR_CANDIDATE_MAX_DISTANCE, POOL];
     const sem: Promise<{ id: string }[]> = vec
       ? s.begin(async (tx) => {

@@ -19,7 +19,7 @@ type FakeQuery<T> = PromiseLike<T> & {
 };
 
 /** Stands in for a postgres.js pending query: a thenable with execute() and cancel(). */
-function fakeQuery<T>(opts: { value?: T; delayMs?: number; cancel?: "ok" | "throws" | "rejects" } = {}): FakeQuery<T> {
+function fakeQuery<T>(opts: { value?: T; delayMs?: number } = {}): FakeQuery<T> {
   const inner = new Promise<T>((resolve) => {
     if (opts.delayMs !== undefined) setTimeout(() => resolve(opts.value as T), opts.delayMs);
     // No delay given: never settles, which is the case this whole module exists for.
@@ -28,12 +28,7 @@ function fakeQuery<T>(opts: { value?: T; delayMs?: number; cancel?: "ok" | "thro
     executed: 0,
     cancelled: 0,
     execute() { q.executed++; },
-    cancel() {
-      q.cancelled++;
-      if (opts.cancel === "throws") throw new Error("cancel blew up");
-      if (opts.cancel === "rejects") return Promise.reject(new Error("cancel connection refused"));
-      return Promise.resolve();
-    },
+    cancel() { q.cancelled++; return Promise.resolve(); },
     then: (onFulfilled, onRejected) => inner.then(onFulfilled, onRejected),
   };
   return q;
@@ -54,7 +49,7 @@ function failingQuery<T>(err: unknown): FakeQuery<T> {
   return q;
 }
 
-test("a query that never resolves rejects with DbTimeoutError and is cancelled", async () => {
+test("a query that never resolves rejects with DbTimeoutError", async () => {
   __resetDbHealth();
   const q = fakeQuery<string>();
   const started = Date.now();
@@ -65,7 +60,6 @@ test("a query that never resolves rejects with DbTimeoutError and is cancelled",
   assert.equal((err as DbTimeout).ms, DB_TIMEOUT_MS);
   assert.equal((err as DbTimeout).code, "db_timeout");
   assert.match((err as DbTimeout).message, /never/);
-  assert.equal(q.cancelled, 1, "the pending query must be cancelled so its pool slot comes back");
   // A timer may fire a millisecond before Date.now() agrees it is due; the budget is not short by it.
   assert.ok(elapsed >= DB_TIMEOUT_MS - 1, `rejected after ${elapsed} ms, before the budget`);
   assert.ok(elapsed < DB_TIMEOUT_MS + 2000, `rejected after ${elapsed} ms, far past the budget`);
@@ -88,31 +82,16 @@ test("a query that answers in time passes its value through untouched", async ()
   assert.equal(q.cancelled, 0);
 });
 
-test("a cancel that throws or rejects does not mask the timeout", async () => {
-  for (const mode of ["throws", "rejects"] as const) {
+test("a query that times out is never cancelled, whether still queued or running", async () => {
+  for (const [shape, q] of [
+    ["queued", fakeQuery<string>()],
+    ["running", Object.assign(fakeQuery<string>(), { state: { pid: 1 }, active: true })],
+  ] as const) {
     __resetDbHealth();
-    const q = fakeQuery<string>({ cancel: mode });
-    const err = await withTimeout(q).then(() => null, (e: unknown) => e);
-    assert.ok(err instanceof DbTimeoutError, `cancel ${mode}: expected DbTimeoutError`);
-    assert.equal(q.cancelled, 1);
+    const err = await withTimeout(q, { label: shape }).then(() => null, (e: unknown) => e);
+    assert.ok(err instanceof DbTimeoutError, `${shape}: the caller still gets its timeout`);
+    assert.equal(q.cancelled, 0, `${shape}: the query is left to run to completion`);
   }
-});
-
-const { mayCancel } = await import("../lib/db-timeout.ts");
-
-test("a query written behind another is left to run when it times out, never cancelled", async () => {
-  __resetDbHealth();
-  const pipelined = Object.assign(fakeQuery<string>(), { state: { pid: 1 }, active: false });
-  const err = await withTimeout(pipelined, { label: "pipelined" }).then(() => null, (e: unknown) => e);
-  assert.ok(err instanceof DbTimeoutError, "the caller still gets its timeout");
-  assert.equal(pipelined.cancelled, 0, "a cancel here would hand its answer to the query after it");
-});
-
-test("a query still queued, or the one its connection is answering, is cancelled", () => {
-  assert.ok(mayCancel({ state: null }), "queued: cancel() takes it out of the queue");
-  assert.ok(mayCancel({}), "a plain promise has nothing to cancel, and asking is harmless");
-  assert.ok(mayCancel({ state: { pid: 1 }, active: true }), "running: Postgres is asked to stop it");
-  assert.ok(!mayCancel({ state: { pid: 1 }, active: false }), "written behind another: left alone");
 });
 
 // ---------- the pool guard ----------

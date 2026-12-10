@@ -389,11 +389,18 @@ cancelled while queued behind another on its connection hands its answer to
 the next query (porsager/postgres#1252), and a BEGIN can go out without
 reserving its connection (#1189); either can leave a transaction open on a
 shared connection. And if a new connection's array-types query fails, arrays
-bind as plain text (`22P02 malformed array literal`). So `withTimeout` never
-cancels a query in that position (`mayCancel`), the flush sends no BEGIN, and
-it binds no arrays: `jsonb` for the daily tables, array literals as text for
-`post_counts`. postgres.js 4 fixes both (CRI-72). `npm run check:flush` holds
-this against a real database in CI.
+bind as plain text (`22P02 malformed array literal`). So the flush sends no
+BEGIN, and it binds no arrays: `jsonb` for the daily tables, array literals
+as text for `post_counts`. postgres.js 4 fixes both (CRI-72). `npm run
+check:flush` holds this against a real database in CI.
+
+`withTimeout` never cancels a query at all. Besides #1252, a query cancelled
+while its connection is still opening is that connection's first query, and
+the connection then never becomes open: it takes no other query until
+`max_lifetime`, so a few timeouts during a slow connect strand the whole pool
+(CRI-120). A query that outlives its wait runs to completion, bounded by
+`crier_app`'s `statement_timeout` of 20 s
+(`migrations/0000_extensions_and_app_role.sql`).
 
 ### Lock order
 
@@ -413,8 +420,8 @@ and takes them in a fixed order:
 - **Bounded.** `metrics_flush` sets `lock_timeout` 1.5 s itself: there is no
   transaction block for a SET LOCAL, and a `statement_timeout` on a function
   does not bound its caller. The `post_counts` upsert has no lock timeout. The
-  client waits at most 6 s for both statements (`FLUSH_WAIT_MS`) and cancels
-  one still running then.
+  client waits at most 6 s for both statements (`FLUSH_WAIT_MS`) and stops
+  waiting for one still running then.
 
 The statements run in sequence: the pool has four connections per instance,
 and requests need them more than a flush needs the time. If the daily

@@ -15,7 +15,7 @@
  *
  * A bound is not enough on its own for a write nobody awaits. `void withTimeout(...)` on the
  * request path leaves the promise and this module's timer unregistered, so Fluid compute may
- * suspend the instance under them and the timer fires, cancels and logs inside a later, unrelated
+ * suspend the instance under them and the timer fires and logs inside a later, unrelated
  * invocation — the `bumpViews` group of 2026-09-10. Use `sideWrite` from lib/db.ts for those: it
  * registers the work with the platform, applies the same bound, and counts the loss. Nothing on
  * the request path should go back to a bare `void withTimeout(...)`.
@@ -103,16 +103,7 @@ export function errorForLog(e: unknown): string {
 }
 
 /** What this module needs from a postgres.js pending query. Plain promises are accepted too. */
-type Pending<T> = PromiseLike<T> & { execute?: () => unknown; cancel?: () => unknown; state?: unknown; active?: boolean };
-
-/**
- * May a timed-out query be cancelled? Not once it is written (`state`) behind the one its connection
- * is answering (`active`): postgres.js 3.4.9 would hand its answer to the next query, desynchronising
- * the connection for good (porsager/postgres#1252; docs/metrics.md, "When a counter is real").
- */
-export function mayCancel(query: { state?: unknown; active?: boolean }): boolean {
-  return !query.state || query.active === true;
-}
+type Pending<T> = PromiseLike<T> & { execute?: () => unknown };
 
 /** The one method this module needs from the shared client, kept structural to avoid an import cycle. */
 type PoolClient = { end: (opts: { timeout: number }) => unknown };
@@ -157,8 +148,11 @@ function noteTimeout() {
 }
 
 /**
- * Bound a database wait. Rejects with DbTimeoutError if the query has not answered in time, and
- * cancels it so its connection is not held for the rest of the request.
+ * Bound a database wait. Rejects with DbTimeoutError if the query has not answered in time.
+ *
+ * It only stops waiting. The query is never cancelled (docs/metrics.md, "When a counter is real",
+ * says why): it runs to completion on its connection, bounded only by the role's `statement_timeout`,
+ * so a write that timed out may still commit.
  *
  * The clock starts when the query is queued rather than when it gets a connection: a request that
  * never gets a connection has to fail on the same budget as one that does. `execute()` enqueues the
@@ -169,13 +163,7 @@ export function withTimeout<T>(query: Pending<T>, opts: WaitOpts = {}): Promise<
   try { query.execute?.(); } catch { /* not a postgres.js query; race it as it is */ }
   let timer: ReturnType<typeof setTimeout> | undefined;
   const expiry = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => {
-      // For a query still in the queue, cancel() removes it and rejects it. For one already sent, it
-      // opens a side connection and asks Postgres to cancel. Either way the slot comes back instead
-      // of staying busy behind a wait nobody is reading any more.
-      if (mayCancel(query)) try { void Promise.resolve(query.cancel?.()).catch(() => {}); } catch { /* best effort */ }
-      reject(new DbTimeoutError(ms, opts.label));
-    }, ms);
+    timer = setTimeout(() => reject(new DbTimeoutError(ms, opts.label)), ms);
   });
   return Promise.race([query, expiry]).then(
     (value) => { clearTimeout(timer); noteHealthy(); return value as T; },
