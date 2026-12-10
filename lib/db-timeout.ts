@@ -154,6 +154,9 @@ function noteTimeout() {
  * says why): it runs to completion on its connection, bounded only by the role's `statement_timeout`,
  * so a write that timed out may still commit.
  *
+ * Wrap a transaction as a whole, never a statement inside one: the rollback queues behind the
+ * statement still running, so the transaction would settle only when that statement finishes.
+ *
  * The clock starts when the query is queued rather than when it gets a connection: a request that
  * never gets a connection has to fail on the same budget as one that does. `execute()` enqueues the
  * query here instead of leaving it until the first `await`.

@@ -6,9 +6,9 @@
  * An unawaited promise and its timeout freeze with it and thaw on some later, unrelated invocation,
  * where the timer immediately finds its deadline long past and logs the failure against whatever
  * route happens to be running. That is exactly what `db read failed bumpViews … within 2500 ms` was:
- * 68 of them in 24 hours, attributed to `/`, `/api/v1/search` and `/api/v1/board`, none of which has ever called `bumpViews`. Work registered
- * with `after()` keeps the invocation alive until it finishes, which is what makes the bound mean
- * what it says.
+ * 68 of them in 24 hours, attributed to `/`, `/api/v1/search` and `/api/v1/board`, none of which
+ * has ever called `bumpViews`. Work registered with `after()` keeps the invocation alive until it
+ * finishes, which is what makes the bound mean what it says.
  *
  * **Rule two: a counter is not a write.** Views and retrievals are `+1`s, so they accumulate in
  * this process and the metrics flush applies them in one statement of their own,
