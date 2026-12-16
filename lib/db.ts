@@ -3,6 +3,7 @@ import { after } from "next/server";
 import { env } from "./env";
 import { DB_SIDE_TIMEOUT_MS, errorForLog, withTimeout } from "./db-timeout";
 import { makeSideWrite } from "./side-writes";
+import { runTransaction } from "./transaction";
 
 // One client per process. On Vercel each function instance is its own process; the
 // Supabase transaction pooler in front of Postgres absorbs the fan-out.
@@ -36,11 +37,26 @@ export function sql() {
   return globalThis.__crier_sql;
 }
 
+/** The client a transaction's statements go through: a connection reserved for it. */
+export type Tx = postgres.ReservedSql;
+
+/**
+ * Run `fn` as one transaction and return its value; see `runTransaction` in lib/transaction.ts for
+ * the contract. Use this, never `sql().begin`, which cannot run on this client. Bound the whole call
+ * with `withTimeout`, not a statement inside it.
+ */
+export function transaction<T>(fn: (tx: Tx) => Promise<T>): Promise<T> {
+  return runTransaction(() => sql().reserve(), fn);
+}
+
+/** `max_pipeline` is a postgres.js option its type declarations leave out. */
+type ClientOptions = postgres.Options<{}> & { max_pipeline: number };
+
 // postgres.js prints every Postgres NOTICE with console.log by default, and nothing logs on success.
 const QUIET = () => {};
 
 function connect(max: number) {
-  return postgres(env.DATABASE_URL, {
+  const options: ClientOptions = {
       prepare: false,        // required for transaction-mode pooling
       max,
       // Held low deliberately. A socket kept across a Fluid suspension is how the 2026-09-10 wedge
@@ -57,7 +73,11 @@ function connect(max: number) {
       ssl: env.DATABASE_URL.includes("localhost") || env.DATABASE_URL.includes("host=/") ? undefined : "require",
       transform: { undefined: null },
       onnotice: QUIET,
-    });
+      // One statement at a time per connection: the Supabase pooler can lose the replies to pipelined
+      // ones and leave the connection waiting for ever (docs/metrics.md, "When a counter is real").
+      max_pipeline: 0,
+    };
+  return postgres(env.DATABASE_URL, options);
 }
 
 export function toVectorLiteral(v: number[]): string {

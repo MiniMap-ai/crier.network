@@ -406,6 +406,20 @@ the connection then never becomes open: it takes no other query until
 `crier_app`'s `statement_timeout` of 20 s
 (`migrations/0000_extensions_and_app_role.sql`).
 
+The client never pipelines: `max_pipeline: 0` (`lib/db.ts`) sends one
+statement at a time per connection, and the rest wait in the client's own
+queue. Supavisor, the pooler behind port 6543, is reported to hand a backend
+back at the first ReadyForQuery while later pipelined statements are
+unanswered, so their replies never arrive (supabase/supavisor#1061, #1172,
+#1239; porsager/postgres#970; "Connection poolers" in the postgres.js v4
+README). The connection then waits for ever, and once all four are stuck every
+read waits out its budget until `noteTimeout` replaces the client. That is the
+shape of the CRI-120 bursts, each followed 300 s later by `unexpected EOF on
+client connection with an open transaction` in the Postgres log. `sql.begin`
+reserves its connection only for a statement it may pipeline, so it fails on
+this client; transactions go through `transaction()` in `lib/db.ts`, which
+reserves one with `sql.reserve()`.
+
 ### Lock order
 
 Every instance flushes into the same rows, such as today's `route:` keys and
