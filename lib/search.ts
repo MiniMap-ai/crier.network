@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { budget, sql, toVectorLiteral, withTimeout } from "./db";
+import { budget, sql, toVectorLiteral, transaction, withTimeout } from "./db";
 import type { Budget } from "./db";
 import { embedQuery, rerank } from "./cohere";
 import { HttpError, boardNote, boardStats, cursorOf, encodeCursor } from "./http";
@@ -205,7 +205,7 @@ export async function search(q: SearchQuery, opts: { retrievals: boolean; at?: B
     // is on the transaction, not on a statement inside it (`withTimeout` says why).
     const vecParams = [...b.params, vec ? toVectorLiteral(vec) : null, VECTOR_CANDIDATE_MAX_DISTANCE, POOL];
     const sem: Promise<{ id: string }[]> = vec
-      ? withTimeout(s.begin(async (tx) => {
+      ? withTimeout(transaction(async (tx) => {
         await tx.unsafe(NO_SORT);
         return tx.unsafe<{ id: string }[]>(
           `select p.id from posts p join publishers u on u.id = p.publisher_id

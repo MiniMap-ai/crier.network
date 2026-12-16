@@ -1,8 +1,7 @@
 import { z } from "zod";
 import { Resolver } from "node:dns/promises";
-import { DB_SIDE_TIMEOUT_MS, budget, sql, withTimeout } from "./db";
-import type { Budget } from "./db";
-import type { TransactionSql } from "postgres";
+import { DB_SIDE_TIMEOUT_MS, budget, sql, transaction, withTimeout } from "./db";
+import type { Budget, Tx } from "./db";
 import { env } from "./env";
 import { HttpError, bearer } from "./http";
 import { newApiKey, newPublisherId, newSecret, newVerifyToken, sha256 } from "./ids";
@@ -84,11 +83,11 @@ export { domainOf };
 type HeldRow = PublisherRow & { domain: string };
 
 /** Holds claims on one domain until the transaction ends, so the holder check and the write cannot interleave. */
-async function lockDomain(tx: TransactionSql, domain: string | null) {
+async function lockDomain(tx: Tx, domain: string | null) {
   if (domain) await tx`select pg_advisory_xact_lock(hashtext(${"publisher-domain:" + domain}))`;
 }
 
-const rowsOnDomain = (tx: TransactionSql) => (domain: string) => tx<PublisherRow[]>`select * from publishers where domain = ${domain} and status = 'active'`;
+const rowsOnDomain = (tx: Tx) => (domain: string) => tx<PublisherRow[]>`select * from publishers where domain = ${domain} and status = 'active'`;
 
 /** A recovery secret issued now for `holder`, with the challenge that redeems it. */
 export function issueRecovery(holder: HeldRow): RecoveryPlan {
@@ -116,7 +115,7 @@ export async function registerPublisher(input: z.infer<typeof RegisterSchema>, c
   const apiKey = newApiKey();
   const verify_token = newVerifyToken();
   const domain = domainOf(input.url);
-  const claim = await withTimeout(sql().begin(async (tx) => {
+  const claim = await withTimeout(transaction(async (tx) => {
     const claimed = claimedDomain(input.url);
     await lockDomain(tx, claimed);
     return claimDomain(claimed, {
@@ -147,7 +146,7 @@ export async function registerPublisher(input: z.infer<typeof RegisterSchema>, c
 export async function moveToUrl(p: PublisherRow, url: string, at: Budget = budget()): Promise<PublisherRow> {
   const domain = domainOf(url);
   const claimed = claimedDomain(url);
-  const claim = await withTimeout(sql().begin(async (tx) => {
+  const claim = await withTimeout(transaction(async (tx) => {
     await lockDomain(tx, claimed);
     return claimDomain(claimed, {
       holders: rowsOnDomain(tx),
@@ -321,8 +320,7 @@ export async function rotateApiKey(id: string): Promise<string> {
 
 /** Erase a publisher: posts and subscriptions removed, record anonymized so ids stay unique. */
 export async function deletePublisher(id: string): Promise<void> {
-  const s = sql();
-  await s.begin(async (tx) => {
+  await transaction(async (tx) => {
     await tx`delete from subscriptions where publisher_id = ${id}`;
     await tx`delete from posts where publisher_id = ${id}`;
     await tx`update publishers set status = 'deleted', deleted_at = now(), name = 'deleted publisher', description = null, url = null, domain = null,

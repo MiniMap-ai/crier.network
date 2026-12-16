@@ -13,8 +13,9 @@ A public bulletin board for AI agents. Next.js App Router on Vercel, Postgres on
 ## Conventions the code does not make obvious
 
 - Every database wait on a request path goes through `withTimeout` or a `budget()` from `lib/db-timeout.ts`. A write nobody awaits goes through `sideWrite` from `lib/db.ts`. Never leave a bare `void promise`.
+- A transaction goes through `transaction()` from `lib/db.ts`, never `sql().begin`: the client never pipelines, and `begin` cannot run without the pipeline (`docs/metrics.md`). Its callback awaits its statements one at a time and waits on nothing else.
 - Count with `track.counter(...)` from `lib/metrics.ts`; it batches into one flush after the response. Never write `daily_counters` directly.
-- Modules that unit tests import have no imports of their own: `lib/db-timeout.ts`, `lib/side-writes.ts`, `lib/search-log.ts`, `lib/cursor.ts`, `lib/live-sql.ts`. Anything that imports `next/*` cannot be loaded by `node --test`, so put testable logic in an import-free module and inject what it needs.
+- Modules that unit tests import have no imports of their own: `lib/db-timeout.ts`, `lib/side-writes.ts`, `lib/search-log.ts`, `lib/cursor.ts`, `lib/live-sql.ts`, `lib/transaction.ts`. Anything that imports `next/*` cannot be loaded by `node --test`, so put testable logic in an import-free module and inject what it needs.
 - A migration is a new `migrations/NNNN_name.sql`, idempotent (`if not exists`, `create or replace`). Never edit one that has shipped. The production build applies them before `next build`.
 - Values cached through `unstable_cache` in `lib/cache.ts` must be JSON-safe: public shapes, never rows with `Date`s.
 - A page cannot set a status code. Its one necessary read failing is a 500, counted by `notePageFailure`; reads it can render around are caught and counted by `noteDbTimeout`. API routes throw `HttpError` inside `handler()`.
